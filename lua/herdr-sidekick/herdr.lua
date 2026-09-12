@@ -1,0 +1,101 @@
+-- Thin wrapper around the `herdr` CLI. Every call is synchronous
+-- (vim.system(...):wait()) -- these are all short-lived, local-socket calls,
+-- and the plugin's own flows (toggle, send) are already user-initiated and
+-- fine to block on for a few hundred ms.
+local M = {}
+
+---@param args string[]
+---@return vim.SystemCompleted
+local function run(args)
+  local cmd = { "herdr" }
+  vim.list_extend(cmd, args)
+  return vim.system(cmd, { text = true }):wait()
+end
+
+---@param args string[]
+---@return table?, string?
+local function call(args)
+  local result = run(args)
+  if result.code ~= 0 then
+    return nil, vim.trim(result.stderr ~= "" and result.stderr or result.stdout or ("exit " .. result.code))
+  end
+  local ok, decoded = pcall(vim.json.decode, result.stdout)
+  if not ok or type(decoded) ~= "table" then
+    return nil, "could not decode herdr output: " .. result.stdout
+  end
+  return decoded.result
+end
+
+---@return table[]
+function M.list_agents()
+  local result = call({ "agent", "list" })
+  return (result and result.agents) or {}
+end
+
+---@return table[]
+function M.list_workspaces()
+  local result = call({ "workspace", "list" })
+  return (result and result.workspaces) or {}
+end
+
+---@return table[]
+function M.list_tabs()
+  local result = call({ "tab", "list" })
+  return (result and result.tabs) or {}
+end
+
+---@param opts { direction?: "right"|"down", ratio?: number, cwd?: string, no_focus?: boolean }
+---@return table?, string?
+function M.split_pane(opts)
+  local args = { "pane", "split", "--direction", opts.direction or "right" }
+  if opts.ratio then
+    vim.list_extend(args, { "--ratio", tostring(opts.ratio) })
+  end
+  if opts.cwd then
+    vim.list_extend(args, { "--cwd", opts.cwd })
+  end
+  if opts.no_focus then
+    table.insert(args, "--no-focus")
+  end
+  local result, err = call(args)
+  if not result then
+    return nil, err
+  end
+  -- Inferred from `pane current`/`pane list`, which nest under `result.pane`;
+  -- fall back to a flat shape in case split's response differs. Confirm the
+  -- first time this runs for real and adjust here if it doesn't match.
+  return result.pane or result
+end
+
+---@param name string
+---@param kind string
+---@param pane_id string
+---@param cmd string[]
+---@return boolean, string?
+function M.agent_start(name, kind, pane_id, cmd)
+  local args = { "agent", "start", name, "--kind", kind, "--pane", pane_id, "--" }
+  vim.list_extend(args, cmd)
+  local result = run(args)
+  if result.code ~= 0 then
+    return false, vim.trim(result.stderr ~= "" and result.stderr or result.stdout or ("exit " .. result.code))
+  end
+  return true
+end
+
+---@param target string pane id (or anything else `herdr agent` accepts as TARGET)
+function M.focus_agent(target)
+  run({ "agent", "focus", target })
+end
+
+---@param pane_id string
+---@param text string
+function M.send_text(pane_id, text)
+  run({ "pane", "send-text", pane_id, text })
+end
+
+---@param pane_id string
+function M.submit(pane_id)
+  run({ "pane", "send-keys", pane_id, "Enter" })
+end
+
+return M
