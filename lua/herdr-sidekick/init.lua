@@ -13,8 +13,8 @@
 -- `--kind`. This plugin only ever calls the herdr CLI as it actually is.
 --
 -- Two independent flows:
---  - "own" agent: toggle()/send()/send_selection() target whichever agent(s)
---    are running in the same herdr *tab* as this Neovim pane -- always where
+--  - "own" agent: toggle()/send()/send_selection()/prompt() target whichever
+--    agent(s) are running in the same herdr *tab* as this Neovim pane -- always where
 --    `M.start` actually puts a freshly started one, since `Herdr.split_pane`
 --    splits off the current pane. Resolved live from `herdr agent list` on
 --    every call (via `herdr pane current` for our own tab_id); no session
@@ -294,14 +294,20 @@ local function reference(range, full)
   return rel
 end
 
----Visual selection range from the '<,'> marks. Exits visual mode first so
----the marks are set (they otherwise only update on leaving visual mode).
+---Visual selection range from the '<,'> marks, but only when currently
+---*in* visual mode -- those marks persist from the last visual selection
+---ever made in the buffer, so reading them unconditionally would pick up a
+---stale range from mode() == "n" (bit us in prompt(), which -- unlike
+---send_selection()'s visual-only mapping -- can be invoked from normal
+---mode). Exits visual mode first so the marks are set (they otherwise only
+---update on leaving visual mode).
 ---@return [integer, integer]?
 local function selection_range()
   local mode = vim.fn.mode()
-  if mode == "v" or mode == "V" or mode == "\22" then
-    vim.cmd("normal! " .. vim.keycode("<Esc>"))
+  if mode ~= "v" and mode ~= "V" and mode ~= "\22" then
+    return nil
   end
+  vim.cmd("normal! " .. vim.keycode("<Esc>"))
   local s, e = vim.fn.line("'<"), vim.fn.line("'>")
   if s == 0 or e == 0 then
     return nil
@@ -380,20 +386,54 @@ function M.send_selection(opts)
   })
 end
 
+---True if `agent`'s cwd differs from Neovim's current one (or is unknown),
+---meaning a relative path reference could resolve against the wrong project
+---once it lands there. ":p" on both sides normalizes trailing slashes so a
+---bare string compare doesn't false-negative on that alone. Freshly reads
+---vim.fn.getcwd() every call rather than caching it, since a caller can
+---:cd mid-session.
+---@param agent table
+---@return boolean
+local function needs_full_path(agent)
+  if not agent.cwd then
+    return true
+  end
+  return vim.fn.fnamemodify(agent.cwd, ":p") ~= vim.fn.fnamemodify(vim.fn.getcwd(), ":p")
+end
+
+---Resolve `opts` against the agent about to receive it: an `opts.text`
+---function (`fun(agent): string`, rather than a plain string) is called with
+---it, for a caller that builds agent-specific content (e.g. prompt()'s
+---relative-vs-full-path choice) without knowing the target ahead of
+---send_to_agent()'s picker, which only resolves it asynchronously. Absent
+---that, an unset `opts.full_path` defaults per-agent via needs_full_path()
+---rather than unconditionally true, so a reference-based send (opts.text
+---nil) stays relative when the target already shares our cwd.
+---@param opts table
+---@param agent table
+---@return table
+local function resolve_send_opts(opts, agent)
+  if type(opts.text) == "function" then
+    return vim.tbl_extend("force", opts, { text = opts.text(agent) })
+  end
+  if opts.text == nil and opts.full_path == nil then
+    return vim.tbl_extend("force", opts, { full_path = needs_full_path(agent) })
+  end
+  return opts
+end
+
 ---Send to any other running herdr agent -- any agent NOT in this Neovim
 ---pane's tab: direct if exactly one candidate exists, otherwise a picker.
----@param opts? { text?: string, range?: [integer, integer], submit?: boolean, focus?: boolean, exclude_self?: boolean, full_path?: boolean }
+---`on_sent`/`on_cancel` (both optional) exist for callers like prompt() that
+---need to tell a completed send apart from a cancelled picker -- the picker
+---is async, so a caller that closes its own UI before calling this can't
+---otherwise distinguish "sent" from "cancelled" to react differently.
+---@param opts? { text?: string|fun(agent: table): string, range?: [integer, integer], submit?: boolean, focus?: boolean, exclude_self?: boolean, full_path?: boolean, on_sent?: fun(), on_cancel?: fun() }
 function M.send_to_agent(opts)
   opts = opts or {}
   local exclude_self = opts.exclude_self
   if exclude_self == nil then
     exclude_self = true
-  end
-  -- A different agent isn't guaranteed to share our cwd, so a relative path
-  -- could resolve against the wrong project on its end. Full path unless
-  -- explicitly turned off.
-  if opts.full_path == nil then
-    opts.full_path = true
   end
 
   local own_tab_id
@@ -402,6 +442,9 @@ function M.send_to_agent(opts)
     if not pane or not pane.tab_id then
       vim.notify("herdr-sidekick: couldn't resolve current pane: " .. (err or "no tab_id in response"),
         vim.log.levels.ERROR)
+      if opts.on_cancel then
+        opts.on_cancel()
+      end
       return
     end
     own_tab_id = pane.tab_id
@@ -416,11 +459,17 @@ function M.send_to_agent(opts)
 
   if #candidates == 0 then
     vim.notify("herdr-sidekick: no other agents running", vim.log.levels.WARN)
+    if opts.on_cancel then
+      opts.on_cancel()
+    end
     return
   end
 
   if #candidates == 1 then
-    send_to_pane(candidates[1].pane_id, opts)
+    send_to_pane(candidates[1].pane_id, resolve_send_opts(opts, candidates[1]))
+    if opts.on_sent then
+      opts.on_sent()
+    end
     return
   end
 
@@ -432,7 +481,12 @@ function M.send_to_agent(opts)
     end,
   }, function(choice)
     if choice then
-      send_to_pane(choice.pane_id, opts)
+      send_to_pane(choice.pane_id, resolve_send_opts(opts, choice))
+      if opts.on_sent then
+        opts.on_sent()
+      end
+    elseif opts.on_cancel then
+      opts.on_cancel()
     end
   end)
 end
@@ -449,6 +503,139 @@ function M.send_selection_to_agent(opts)
     exclude_self = opts.exclude_self,
     full_path = opts.full_path,
   })
+end
+
+---Close a prompt() float: the window if still open, then wipe the buffer.
+---Guarded with is_valid checks since <C-s> and <Esc> both route here on
+---their own paths and either could already have torn it down.
+---@param win integer
+---@param buf integer
+local function close_prompt(win, buf)
+  if vim.api.nvim_win_is_valid(win) then
+    vim.api.nvim_win_close(win, true)
+  end
+  if vim.api.nvim_buf_is_valid(buf) then
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end
+end
+
+---Open a floating multiline prompt for our agent in this tab, pre-filled
+---with a selection reference if `prompt()` was invoked from visual mode
+---(mirrors send()/send_selection() being separate entry points for the same
+---underlying send, but here one function covers both since the float itself
+---is mode-agnostic). `<C-s>` submits the buffer's full contents to the agent
+---immediately; `<C-t>` submits it to a *different* running herdr agent
+---instead (mirrors send_to_agent(), same as `<leader>at`); `<Esc>` discards
+---it without sending.
+---@param opts? { kind?: string, full_path?: boolean }
+function M.prompt(opts)
+  opts = opts or {}
+  -- Captured now, before the float steals the window: selection_range()
+  -- reads the '<,'> marks, which only exist while (or just after) visual
+  -- mode is active in the buffer the mapping was invoked from.
+  local range = selection_range()
+  local ref = range and reference(range, opts.full_path)
+  -- Full-path form of the same reference, for send_other() below: like
+  -- send_to_agent()'s own `full_path` default, a relative path could
+  -- resolve against the wrong project once it lands in a different agent's
+  -- (possibly different-cwd) pane.
+  local ref_full = range and reference(range, true)
+
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].buftype = "nofile"
+  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].swapfile = false
+
+  -- Reference pre-filled on its own line with a blank line below for the
+  -- user's message; just the blank line when there was no selection.
+  local initial = ref and { ref, "" } or { "" }
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, initial)
+
+  local width = math.max(40, math.min(100, math.floor(vim.o.columns * 0.7)))
+  local height = math.max(6, math.min(14, math.floor(vim.o.lines * 0.4)))
+  local win = vim.api.nvim_open_win(buf, true, {
+    -- Anchored under the cursor rather than editor-centered, so the prompt
+    -- opens right where you're looking instead of jumping your eyes to the
+    -- screen center. Neovim itself clamps this back on-screen if the cursor
+    -- is too close to an edge for the window to fit as given.
+    relative = "cursor",
+    width = width,
+    height = height,
+    row = 1,
+    col = 0,
+    style = "minimal",
+    border = "rounded",
+    title = " Agent Prompt ",
+    title_pos = "center",
+    footer = " [<C-s>] Send  [<C-t>] Other Agent  [<Esc>] Cancel ",
+    footer_pos = "center",
+  })
+  vim.wo[win].wrap = true
+
+  -- `full` swaps the pre-filled reference line for its full-path form --
+  -- only if it's still there unedited, since once the user has changed it
+  -- we can no longer be sure it's still a bare reference to substitute.
+  local function prompt_text(full)
+    local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    if full and ref and lines[1] == ref then
+      lines[1] = ref_full
+    end
+    return table.concat(lines, "\n")
+  end
+
+  local function send()
+    local text = prompt_text(false)
+    close_prompt(win, buf)
+    if vim.trim(text) == "" then
+      return
+    end
+    M.send({ text = text, submit = true, focus = true, kind = opts.kind })
+  end
+
+  local function send_other()
+    if vim.trim(prompt_text(false)) == "" then
+      close_prompt(win, buf)
+      return
+    end
+    -- Left open across send_to_agent()'s picker (candidates > 1) rather than
+    -- closed upfront: on_cancel below reopens it if the user backs out of
+    -- the picker, so an Esc there doesn't throw away what was typed.
+    M.send_to_agent({
+      -- Resolved once the target agent is known (send_to_agent() calls this
+      -- with it), so the relative-vs-full choice is per-agent even when a
+      -- picker is involved.
+      text = function(agent)
+        return prompt_text(needs_full_path(agent))
+      end,
+      submit = true,
+      focus = true,
+      on_sent = function()
+        close_prompt(win, buf)
+      end,
+      on_cancel = function()
+        if vim.api.nvim_win_is_valid(win) then
+          vim.api.nvim_set_current_win(win)
+        end
+        vim.cmd("startinsert!")
+      end,
+    })
+  end
+
+  local function cancel()
+    close_prompt(win, buf)
+  end
+
+  -- Buffer-local and mapped in both modes: <C-s>/<C-t>/<Esc> work whether
+  -- the user is still typing (insert) or stepped out to normal mode first.
+  -- This deliberately overrides <Esc>'s usual "leave insert mode" behavior
+  -- -- here it always closes the float instead, per the "esc to quit" ask.
+  local map_opts = { buffer = buf, nowait = true }
+  vim.keymap.set({ "n", "i" }, "<C-s>", send, map_opts)
+  vim.keymap.set({ "n", "i" }, "<C-t>", send_other, map_opts)
+  vim.keymap.set({ "n", "i" }, "<Esc>", cancel, map_opts)
+
+  vim.api.nvim_win_set_cursor(win, { #initial, 0 })
+  vim.cmd("startinsert!")
 end
 
 return M

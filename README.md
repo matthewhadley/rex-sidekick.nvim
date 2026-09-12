@@ -78,11 +78,15 @@ vim.keymap.set({ "n", "x" }, "<leader>ac", function()
   require("herdr-sidekick").toggle()
 end, { desc = "herdr-sidekick: toggle own agent pane" })
 
-vim.keymap.set("x", "<leader>ap", function()
+vim.keymap.set({ "n", "x" }, "<leader>ap", function()
+  require("herdr-sidekick").prompt()
+end, { desc = "herdr-sidekick: prompt agent" })
+
+vim.keymap.set("x", "<leader>as", function()
   require("herdr-sidekick").send_selection()
 end, { desc = "herdr-sidekick: send selection to own agent" })
 
-vim.keymap.set("n", "<leader>ap", function()
+vim.keymap.set("n", "<leader>as", function()
   require("herdr-sidekick").send()
 end, { desc = "herdr-sidekick: send file reference to own agent" })
 
@@ -113,14 +117,29 @@ end, { desc = "herdr-sidekick: send file reference to another agent" })
 - `send_selection({ submit?, focus?, kind?, full_path? })` -- reference for
   the active visual selection, to our agent; opens one first if needed, as
   above.
-- `send_to_agent({ text?, range?, submit?, focus?, exclude_self?, full_path? })`
+- `prompt({ kind?, full_path? })` -- opens a floating multiline input over
+  Neovim, pre-filled with a reference to the active visual selection if there
+  is one (blank otherwise). `<C-s>` sends the buffer's full contents to our
+  agent and submits immediately (`send({ submit = true, focus = true })`
+  under the hood -- opening one first if needed, as above); `<C-t>` sends it
+  to a different running herdr agent instead (`send_to_agent({ submit = true,
+  focus = true })`, same as `<leader>at`) -- if the pre-filled reference line
+  is still there unedited, it's swapped for its full-path form first, but
+  only when the chosen agent's cwd differs from ours (relative resolves fine
+  against one that shares it, and reads better); `<Esc>` closes the float
+  without sending anything.
+- `send_to_agent({ text?, range?, submit?, focus?, exclude_self?, full_path?, on_sent?, on_cancel? })`
   -- same as `send()`, but to a running herdr agent *outside* this tab: sends
   directly if there's exactly one other agent, otherwise shows a picker
   listing each candidate as `kind  [workspace:tab]  cwd`, e.g.
   `claude   [dotfiles:claude]  ~/dev/dotfiles`. `exclude_self` defaults to
-  `true`. `full_path` defaults to `true` here (unlike `send()`) -- the other
-  agent isn't guaranteed to share our cwd, so a relative path could resolve
-  against the wrong project on its end.
+  `true`. `full_path`, left unset, defaults per-agent: full path if the
+  chosen agent's cwd differs from ours (a relative path could otherwise
+  resolve against the wrong project on its end), relative if it matches.
+  `on_sent`/`on_cancel` fire once the
+  (possibly async, via the picker) outcome is known -- `prompt()` uses these
+  to reopen the float if you back out of the picker instead of losing what
+  you typed.
 - `send_selection_to_agent({ submit?, focus?, exclude_self?, full_path? })` -- selection
   version.
 
