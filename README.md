@@ -25,14 +25,20 @@ agent is a first-class herdr agent from the moment it starts.
 
 ## Two modes
 
-- **Your own agent** -- `toggle()` opens (or reveals) an agent pane tied to
-  the current project; `send()`/`send_selection()` send a file/selection
-  reference to it, unsubmitted, with a trailing newline so you can start
-  typing on a clean line.
+- **Your own agent** -- `toggle()` opens (or reveals) an agent pane in the
+  same herdr *tab* as this Neovim pane (that's always where a freshly started
+  one lands, since starting one splits off the current pane);
+  `send()`/`send_selection()` send a file/selection reference to it,
+  unsubmitted, with a trailing newline so you can start typing on a clean
+  line. This is re-resolved from `herdr agent list` on every call -- no
+  session cache -- so it survives a Neovim restart and stays correct if
+  panes open or close elsewhere. If more than one matching agent is already
+  running in the tab (e.g. both `claude` and `codex` toggled there), shows a
+  picker instead of guessing.
 - **Any other agent** -- `send_to_agent()`/`send_selection_to_agent()` send a
-  reference to a *different* running herdr agent, found via `herdr agent
-  list`. Sends directly if there's exactly one other candidate; otherwise
-  shows a picker.
+  reference to a running herdr agent *outside* this tab, found via `herdr
+  agent list`. Sends directly if there's exactly one other candidate;
+  otherwise shows a picker.
 
 There's no passive "the agent can see whatever buffer is open" mode: the only
 channel into a pane is pasting text (unsubmitted) or pressing Enter, so
@@ -89,23 +95,26 @@ vim.keymap.set("n", "<leader>at", function()
 end, { desc = "herdr-sidekick: send file reference to another agent" })
 ```
 
-- `toggle({ kind? })` -- reveal our agent for this project's cwd if one is
-  running (`herdr agent focus`), otherwise start one. With one `tools` entry
-  configured, `kind` is implied; with more than one and no `kind` argument,
-  shows a picker.
+- `toggle({ kind? })` -- reveal our agent (running in this Neovim pane's herdr
+  tab) if one is running (`herdr agent focus`), otherwise start one. With one
+  `tools` entry configured, `kind` is implied; with more than one and no
+  `kind` argument, shows a picker to choose which to start. If an agent is
+  already running but `kind` doesn't disambiguate it (more than one matching
+  agent already in the tab), shows a picker to choose which to reveal.
 - `send({ text?, range?, submit?, focus?, kind?, full_path? })` -- send text
   into our agent's input, unsubmitted by default. With no `text`, sends a
   reference to the current file (`path/to/file.lua`, cwd-relative unless
   `full_path` is set), or `path/to/file.lua:12-34` if `range` is given.
   `focus` calls `herdr agent focus` afterward, to jump to the pane. If no
-  agent is running yet for this project, opens one first (same as
-  `toggle({ kind })` -- a picker if `kind` is omitted and more than one tool
-  is configured) and sends once it's ready.
+  agent is running yet in this tab, opens one first (same as `toggle({ kind
+  })` -- a picker if `kind` is omitted and more than one tool is configured,
+  or if more than one matching agent is already running) and sends once it's
+  ready.
 - `send_selection({ submit?, focus?, kind?, full_path? })` -- reference for
   the active visual selection, to our agent; opens one first if needed, as
   above.
 - `send_to_agent({ text?, range?, submit?, focus?, exclude_self?, full_path? })`
-  -- same as `send()`, but to a *different* running herdr agent: sends
+  -- same as `send()`, but to a running herdr agent *outside* this tab: sends
   directly if there's exactly one other agent, otherwise shows a picker
   listing each candidate as `kind  [workspace:tab]  cwd`, e.g.
   `claude   [dotfiles:claude]  ~/dev/dotfiles`. `exclude_self` defaults to

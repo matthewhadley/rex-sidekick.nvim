@@ -26,6 +26,17 @@ local function call(args)
   return decoded.result
 end
 
+---The pane this call itself runs in (inherited from the environment, so
+---from inside Neovim's `vim.system` subprocess this is Neovim's own pane).
+---@return table?, string?
+function M.current_pane()
+  local result, err = call({ "pane", "current" })
+  if not result then
+    return nil, err
+  end
+  return result.pane or result
+end
+
 ---@return table[]
 function M.list_agents()
   local result = call({ "agent", "list" })

@@ -13,12 +13,18 @@
 -- `--kind`. This plugin only ever calls the herdr CLI as it actually is.
 --
 -- Two independent flows:
---  - "own" agent: toggle()/send()/send_selection() work against a pane this
---    plugin opened for the current project (cached per cwd, or rediscovered
---    via `herdr agent list` if nvim was restarted).
+--  - "own" agent: toggle()/send()/send_selection() target whichever agent(s)
+--    are running in the same herdr *tab* as this Neovim pane -- always where
+--    `M.start` actually puts a freshly started one, since `Herdr.split_pane`
+--    splits off the current pane. Resolved live from `herdr agent list` on
+--    every call (via `herdr pane current` for our own tab_id); no session
+--    cache, so it's correct across a Neovim restart or after panes open or
+--    close elsewhere. A tab with more than one matching agent (e.g. both
+--    claude and codex toggled there) shows a picker rather than guessing.
 --  - "other" agent: send_to_agent()/send_selection_to_agent() target any
---    other running herdr agent, picked from `herdr agent list` -- for
---    handing a selection to a session you didn't start from here.
+--    other running herdr agent (any agent NOT in this tab), picked from
+--    `herdr agent list` -- for handing a selection to a session you didn't
+--    start from here.
 --
 -- No passive buffer awareness: the only channel into a pane is pasting text
 -- (unsubmitted) or pressing Enter, so pushing an update on every BufEnter
@@ -58,11 +64,6 @@ local defaults = {
 
 M.opts = vim.deepcopy(defaults)
 
--- cwd -> pane_id, for whichever agent toggle()/start() most recently
--- resolved as "ours" in that project. Session-local; empty after a restart,
--- in which case find_own_agent falls back to `herdr agent list`.
-M._own = {}
-
 ---@param opts? herdr-sidekick.Opts
 function M.setup(opts)
   M.opts = vim.tbl_deep_extend("force", defaults, opts or {})
@@ -85,34 +86,90 @@ local function pick_kind()
   return kinds
 end
 
----Any agent already running for this cwd, regardless of kind. Used as the
----fallback when M._own has no entry (fresh nvim session).
----@param cwd string
----@return table?
-local function any_agent_for_cwd(cwd)
-  for _, agent in ipairs(Herdr.list_agents()) do
-    if agent.foreground_cwd == cwd or agent.cwd == cwd then
-      return agent
-    end
-  end
-  return nil
+---The `--kind` a given agent was actually started with is not itself
+---reported by `herdr agent list` -- only its `agent` field (the *name*
+---passed to `herdr agent start`, which defaults to the kind, per
+---M.opts.tools[kind].name). Resolve the same way `M.start` did when it
+---launched the agent, so matching stays correct even if a tool overrides
+---`name`.
+---@param kind string
+---@return string
+local function agent_name_for_kind(kind)
+  local tool = M.opts.tools[kind]
+  return (tool and tool.name) or kind
 end
 
----Resolve "our" agent for the current project: the cached pane if it still
----exists, else any agent already running for this cwd.
----@param cwd string
----@return table?
-local function find_own_agent(cwd)
-  local pane_id = M._own[cwd]
-  if pane_id then
-    for _, agent in ipairs(Herdr.list_agents()) do
-      if agent.pane_id == pane_id then
-        return agent
-      end
-    end
-    M._own[cwd] = nil -- stale: pane closed since
+---Workspace/tab id -> label, for a readable picker entry (`herdr agent list`
+---only carries the ids).
+---@return table<string, string>, table<string, string>
+local function label_maps()
+  local workspaces, tabs = {}, {}
+  for _, ws in ipairs(Herdr.list_workspaces()) do
+    workspaces[ws.workspace_id] = ws.label
   end
-  return any_agent_for_cwd(cwd)
+  for _, tab in ipairs(Herdr.list_tabs()) do
+    tabs[tab.tab_id] = tab.label
+  end
+  return workspaces, tabs
+end
+
+---@param agent table
+---@param workspaces table<string, string>
+---@param tabs table<string, string>
+---@return string
+local function describe_agent(agent, workspaces, tabs)
+  local ws = workspaces[agent.workspace_id] or agent.workspace_id or "?"
+  local tab = tabs[agent.tab_id] or agent.tab_id or "?"
+  return string.format("%-8s [%s:%s]  %s", agent.agent or "?", ws, tab, vim.fn.fnamemodify(agent.cwd or "", ":~"))
+end
+
+---Resolve "our" agent(s): whichever agent(s) are running in the same herdr
+---tab as this Neovim pane. Re-derived from `herdr agent list` every call --
+---no session cache -- so it's correct even across a Neovim restart or after
+---panes open/close elsewhere in that tab. When `kind` is given, only agents
+---of that kind count as candidates.
+---
+---Exactly one candidate: `on_found` fires with it directly. More than one
+---(e.g. both claude and codex toggled in this tab): a picker, same pattern
+---as send_to_agent()'s -- `on_found` fires with the choice, or nothing
+---happens if the picker is cancelled (deliberately NOT falling through to
+---`on_none`, which would otherwise start yet another agent the user didn't
+---ask for). Zero candidates: `on_none` fires, if given.
+---@param tab_id string
+---@param kind? string
+---@param on_found fun(agent: table)
+---@param on_none? fun()
+local function resolve_tab_agent(tab_id, kind, on_found, on_none)
+  local name = kind and agent_name_for_kind(kind)
+  local candidates = {}
+  for _, agent in ipairs(Herdr.list_agents()) do
+    if agent.tab_id == tab_id and (not name or agent.agent == name) then
+      table.insert(candidates, agent)
+    end
+  end
+
+  if #candidates == 0 then
+    if on_none then
+      on_none()
+    end
+    return
+  end
+  if #candidates == 1 then
+    on_found(candidates[1])
+    return
+  end
+
+  local workspaces, tabs = label_maps()
+  vim.ui.select(candidates, {
+    prompt = "Which agent in this tab?",
+    format_item = function(agent)
+      return describe_agent(agent, workspaces, tabs)
+    end,
+  }, function(choice)
+    if choice then
+      on_found(choice)
+    end
+  end)
 end
 
 ---Split a new pane and start `kind` in it, retrying `agent start` a few
@@ -129,6 +186,9 @@ function M.start(cwd, kind, on_ready)
     return
   end
 
+  -- Splits off the *current* pane, so the new one always lands in the same
+  -- herdr tab as this Neovim pane -- that's what makes tab-scoping in
+  -- resolve_tab_agent() correct.
   local pane, split_err = Herdr.split_pane({
     direction = M.opts.direction,
     ratio = M.opts.ratio,
@@ -159,7 +219,6 @@ function M.start(cwd, kind, on_ready)
     return
   end
 
-  M._own[cwd] = pane.pane_id
   Herdr.focus_agent(pane.pane_id)
   if on_ready then
     -- `agent start` reports ready the instant the TUI first renders; a paste
@@ -173,41 +232,45 @@ function M.start(cwd, kind, on_ready)
   end
 end
 
----Reveal our agent for this project, or start one. `on_ready` fires either
----way -- immediately if one's already running, or once a freshly started one
----is confirmed up (including through the kind picker, which is async).
+---Reveal our agent for this tab, or start one. `on_ready` fires either way
+----- immediately if one's already running, or once a freshly started one is
+---confirmed up (including through the kind picker, which is async).
 ---@param opts? { kind?: string, on_ready?: fun(pane_id: string) }
 function M.toggle(opts)
   opts = opts or {}
   local cwd = vim.fn.getcwd()
 
-  local agent = find_own_agent(cwd)
-  if agent then
-    M._own[cwd] = agent.pane_id
+  local pane, err = Herdr.current_pane()
+  if not pane or not pane.tab_id then
+    vim.notify("herdr-sidekick: couldn't resolve current pane: " .. (err or "no tab_id in response"),
+      vim.log.levels.ERROR)
+    return
+  end
+
+  resolve_tab_agent(pane.tab_id, opts.kind, function(agent)
     Herdr.focus_agent(agent.pane_id)
     if opts.on_ready then
       opts.on_ready(agent.pane_id)
     end
-    return
-  end
-
-  if opts.kind then
-    M.start(cwd, opts.kind, opts.on_ready)
-    return
-  end
-
-  local kinds = pick_kind()
-  if not kinds then
-    return
-  end
-  if type(kinds) == "string" then
-    M.start(cwd, kinds, opts.on_ready)
-    return
-  end
-  vim.ui.select(kinds, { prompt = "Start which agent?" }, function(choice)
-    if choice then
-      M.start(cwd, choice, opts.on_ready)
+  end, function()
+    if opts.kind then
+      M.start(cwd, opts.kind, opts.on_ready)
+      return
     end
+
+    local kinds = pick_kind()
+    if not kinds then
+      return
+    end
+    if type(kinds) == "string" then
+      M.start(cwd, kinds, opts.on_ready)
+      return
+    end
+    vim.ui.select(kinds, { prompt = "Start which agent?" }, function(choice)
+      if choice then
+        M.start(cwd, choice, opts.on_ready)
+      end
+    end)
   end)
 end
 
@@ -276,23 +339,30 @@ local function send_to_pane(pane_id, opts)
   end
 end
 
----Send text (unsubmitted) to our agent for this project. If none is
----running yet, opens one first -- same picker as toggle() when more than one
----tool is configured and no `kind` is given -- then sends once it's ready.
+---Send text (unsubmitted) to our agent in this tab. If none is running yet,
+---opens one first -- same picker as toggle() when more than one tool is
+---configured and no `kind` is given -- then sends once it's ready.
 ---@param opts? { text?: string, range?: [integer, integer], submit?: boolean, focus?: boolean, kind?: string, full_path?: boolean }
 function M.send(opts)
   opts = opts or {}
-  local agent = find_own_agent(vim.fn.getcwd())
-  if agent then
-    send_to_pane(agent.pane_id, opts)
+
+  local pane, err = Herdr.current_pane()
+  if not pane or not pane.tab_id then
+    vim.notify("herdr-sidekick: couldn't resolve current pane: " .. (err or "no tab_id in response"),
+      vim.log.levels.ERROR)
     return
   end
-  M.toggle({
-    kind = opts.kind,
-    on_ready = function(pane_id)
-      send_to_pane(pane_id, opts)
-    end,
-  })
+
+  resolve_tab_agent(pane.tab_id, opts.kind, function(agent)
+    send_to_pane(agent.pane_id, opts)
+  end, function()
+    M.toggle({
+      kind = opts.kind,
+      on_ready = function(pane_id)
+        send_to_pane(pane_id, opts)
+      end,
+    })
+  end)
 end
 
 ---Send a reference for the active visual selection to our agent, opening
@@ -310,32 +380,8 @@ function M.send_selection(opts)
   })
 end
 
----Workspace/tab id -> label, for a readable picker entry (`herdr agent list`
----only carries the ids).
----@return table<string, string>, table<string, string>
-local function label_maps()
-  local workspaces, tabs = {}, {}
-  for _, ws in ipairs(Herdr.list_workspaces()) do
-    workspaces[ws.workspace_id] = ws.label
-  end
-  for _, tab in ipairs(Herdr.list_tabs()) do
-    tabs[tab.tab_id] = tab.label
-  end
-  return workspaces, tabs
-end
-
----@param agent table
----@param workspaces table<string, string>
----@param tabs table<string, string>
----@return string
-local function describe_agent(agent, workspaces, tabs)
-  local ws = workspaces[agent.workspace_id] or agent.workspace_id or "?"
-  local tab = tabs[agent.tab_id] or agent.tab_id or "?"
-  return string.format("%-8s [%s:%s]  %s", agent.agent or "?", ws, tab, vim.fn.fnamemodify(agent.cwd or "", ":~"))
-end
-
----Send to any other running herdr agent: direct if exactly one candidate
----exists, otherwise a picker.
+---Send to any other running herdr agent -- any agent NOT in this Neovim
+---pane's tab: direct if exactly one candidate exists, otherwise a picker.
 ---@param opts? { text?: string, range?: [integer, integer], submit?: boolean, focus?: boolean, exclude_self?: boolean, full_path?: boolean }
 function M.send_to_agent(opts)
   opts = opts or {}
@@ -349,12 +395,21 @@ function M.send_to_agent(opts)
   if opts.full_path == nil then
     opts.full_path = true
   end
-  local own_pane = find_own_agent(vim.fn.getcwd())
-  local own_pane_id = own_pane and own_pane.pane_id
+
+  local own_tab_id
+  if exclude_self then
+    local pane, err = Herdr.current_pane()
+    if not pane or not pane.tab_id then
+      vim.notify("herdr-sidekick: couldn't resolve current pane: " .. (err or "no tab_id in response"),
+        vim.log.levels.ERROR)
+      return
+    end
+    own_tab_id = pane.tab_id
+  end
 
   local candidates = {}
   for _, agent in ipairs(Herdr.list_agents()) do
-    if not (exclude_self and agent.pane_id == own_pane_id) then
+    if not (exclude_self and agent.tab_id == own_tab_id) then
       table.insert(candidates, agent)
     end
   end
