@@ -26,11 +26,18 @@ local function call(args)
   return decoded.result
 end
 
----The pane this call itself runs in (inherited from the environment, so
----from inside Neovim's `vim.system` subprocess this is Neovim's own pane).
+---The pane Neovim itself is running in, live-resolved server-side via
+---`--current` rather than a cached id -- per herdr's own guidance
+---("Prefer `--current` when a pane command should target the calling pane.
+---Omitting a target may use the UI-focused pane, which can belong to the
+---user or another client"). Also correct across a pane/tab move: env vars
+---like $HERDR_TAB_ID are captured once at process start and go stale the
+---moment the pane is moved, since nothing updates a running process's
+---environment -- `--current` instead asks the server where this calling
+---context's pane actually is right now.
 ---@return table?, string?
 function M.current_pane()
-  local result, err = call({ "pane", "current" })
+  local result, err = call({ "pane", "current", "--current" })
   if not result then
     return nil, err
   end
@@ -58,7 +65,10 @@ end
 ---@param opts { direction?: "right"|"down", ratio?: number, cwd?: string, no_focus?: boolean }
 ---@return table?, string?
 function M.split_pane(opts)
-  local args = { "pane", "split", "--direction", opts.direction or "right" }
+  -- `--current`: split off the pane Neovim itself is running in, not
+  -- whichever pane happens to be UI-focused (which may belong to the user
+  -- or another client) -- same reasoning as current_pane() above.
+  local args = { "pane", "split", "--current", "--direction", opts.direction or "right" }
   if opts.ratio then
     vim.list_extend(args, { "--ratio", tostring(opts.ratio) })
   end
