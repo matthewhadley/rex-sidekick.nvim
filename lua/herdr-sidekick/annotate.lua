@@ -219,12 +219,8 @@ end
 ---`<CR>` calls `callback` with the buffer's final text and `"save"`; `<C-s>`/
 ---`<C-t>` do the same but with `"send"`/`"send_other"`, for M.add() to send
 ---just this one annotation immediately instead of adding it to the pending
----batch; `<Esc>` calls `callback` with nil (cancelled, no change). `<S-CR>`,
----`<M-CR>` (Option+Enter), and `<C-j>` all insert a literal newline instead
------ not advertised in the title (kept to just the label), since a
----Shift/Option-modified special key needs CSI-u encoding that this
----machine's own terminal-chain notes say Herdr may drop; `<C-j>` is the one
----guaranteed to arrive.
+---batch; `<Esc>` calls `callback` with nil (cancelled, no change). `<S-CR>`/
+---`<M-CR>` (Option+Enter) insert a literal newline instead.
 ---@param initial_text string?
 ---@param callback fun(text: string?, action: "save"|"send"|"send_other"?)
 local function open_dialog(initial_text, callback)
@@ -320,7 +316,6 @@ local function open_dialog(initial_text, callback)
   vim.keymap.set({ "n", "i" }, "<Esc>", function() finish(false) end, map_opts)
   vim.keymap.set({ "n", "i" }, "<C-s>", function() finish(true, "send") end, map_opts)
   vim.keymap.set({ "n", "i" }, "<C-t>", function() finish(true, "send_other") end, map_opts)
-  vim.keymap.set({ "n", "i" }, "<C-j>", newline, map_opts)
   vim.keymap.set({ "n", "i" }, "<S-CR>", newline, map_opts)
   vim.keymap.set({ "n", "i" }, "<M-CR>", newline, map_opts)
 

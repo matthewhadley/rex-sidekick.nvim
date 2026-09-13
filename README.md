@@ -112,8 +112,8 @@ all to the agent in one batch.
   selection, or the cursor line if there's none. `<CR>` saves it to the
   pending batch and closes; `<C-s>`/`<C-t>` save it and also send just this
   one annotation immediately (to the sidekick agent or a different one),
-  removing it from the pending list right after. `<S-CR>`/`<M-CR>`/`<C-j>`
-  insert a literal newline. `<Esc>` closes without saving. Re-annotating an
+  removing it from the pending list right after. `<S-CR>`/`<M-CR>` insert a
+  literal newline. `<Esc>` closes without saving. Re-annotating an
   already-annotated spot (exact same file and range) reopens it pre-filled
   for editing instead of stacking a duplicate; saving that edit with the
   box emptied out removes it. A `C>` sign in the gutter marks annotated
