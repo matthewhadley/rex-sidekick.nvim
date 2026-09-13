@@ -1,7 +1,7 @@
 -- Thin wrapper around the `herdr` CLI. Every call is synchronous
 -- (vim.system(...):wait()) -- these are all short-lived, local-socket calls,
--- and the plugin's own flows (toggle, send) are already user-initiated and
--- fine to block on for a few hundred ms.
+-- and the plugin's own flows (start_sidekick_agent_pane, send) are already
+-- user-initiated and fine to block on for a few hundred ms.
 local M = {}
 
 ---@param args string[]

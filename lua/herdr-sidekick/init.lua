@@ -13,14 +13,15 @@
 -- `--kind`. This plugin only ever calls the herdr CLI as it actually is.
 --
 -- Two independent flows:
---  - "own" agent: toggle()/send()/send_selection()/prompt() target whichever
---    agent(s) are running in the same herdr *tab* as this Neovim pane -- always where
---    `M.start` actually puts a freshly started one, since `Herdr.split_pane`
---    splits off the current pane. Resolved live from `herdr agent list` on
---    every call (via `herdr pane current` for our own tab_id); no session
---    cache, so it's correct across a Neovim restart or after panes open or
---    close elsewhere. A tab with more than one matching agent (e.g. both
---    claude and codex toggled there) shows a picker rather than guessing.
+--  - sidekick agent: start_sidekick_agent_pane()/send()/send_selection()/prompt()
+--    target whichever agent(s) are running in the same herdr *tab* as this
+--    Neovim pane -- always where `M.start` actually puts a freshly started
+--    one, since `Herdr.split_pane` splits off the current pane. Resolved
+--    live from `herdr agent list` on every call (via `herdr pane current`
+--    for this tab_id); no session cache, so it's correct across a Neovim
+--    restart or after panes open or close elsewhere. A tab with more than
+--    one matching agent (e.g. both claude and codex started there) shows a
+--    picker rather than guessing.
 --  - "other" agent: send_to_agent()/send_selection_to_agent() target any
 --    other running herdr agent (any agent NOT in this tab), picked from
 --    `herdr agent list` -- for handing a selection to a session you didn't
@@ -31,9 +32,34 @@
 -- would either pile up unsent text or spam a message per file switch.
 -- send()/send_selection() give the agent a fresh reference on demand
 -- instead, which it reads live off disk -- never stale, just not passive.
+--
+-- A third flow sits on top of "sidekick"/"other" rather than beside them:
+-- annotate()/annotation_list()/send_annotations()/send_annotations_to_agent()
+-- (backed by annotate.lua, which knows nothing about herdr/agents itself)
+-- let several comments build up across different spots before sending
+-- anything, then hand them all to send()/send_to_agent() as one batch.
 local Herdr = require("herdr-sidekick.herdr")
+local Annotate = require("herdr-sidekick.annotate")
 
 local M = {}
+
+-- Our floating windows' titles/footers use these dedicated groups instead of
+-- passing a plain string (which defaults to "FloatTitle"/"FloatFooter"):
+-- those are typically bold (often linked to "Title"), and overriding them
+-- globally would debold every OTHER plugin's floating window title too (LSP
+-- hover, diagnostics, ...). Resolving the colorscheme's own FloatTitle/
+-- FloatFooter colors first and just clearing `bold` keeps ours matching the
+-- theme otherwise. Names are shared, global vim state -- annotate.lua's
+-- floats reference them by string with no need to require this module.
+local function define_float_highlights()
+  for base, ours in pairs({ FloatTitle = "HerdrSidekickFloatTitle", FloatFooter = "HerdrSidekickFloatFooter" }) do
+    local resolved = vim.api.nvim_get_hl(0, { name = base, link = false })
+    vim.api.nvim_set_hl(0, ours, vim.tbl_extend("force", resolved, { bold = false }))
+  end
+end
+define_float_highlights()
+-- Otherwise a runtime `:colorscheme` change would leave these stale.
+vim.api.nvim_create_autocmd("ColorScheme", { callback = define_float_highlights })
 
 ---@class herdr-sidekick.Tool
 ---@field cmd? string[]|fun(): string[] extra CLI args for the agent (e.g. `{ "--continue" }`), or a
@@ -47,9 +73,9 @@ local defaults = {
   -- Keyed by herdr agent `--kind`, which is ALSO the canonical executable
   -- herdr runs for that kind ("Supported agent kind and canonical
   -- executable", per `herdr agent start --help`) -- `cmd` is extra args for
-  -- it, not the binary name again. One tool entry: toggle() uses it
-  -- directly, no picker. More than one: toggle() with no explicit kind shows
-  -- a chooser.
+  -- it, not the binary name again. One tool entry: start_sidekick_agent_pane() uses
+  -- it directly, no picker. More than one: start_sidekick_agent_pane() with no
+  -- explicit kind shows a chooser.
   tools = {
     claude = { cmd = {} },
   },
@@ -81,17 +107,19 @@ local function pick_kind()
   end
   table.sort(kinds)
   -- vim.ui.select's callback runs later (possibly async, e.g. Telescope), so
-  -- callers that need the result synchronously can't use this -- toggle()
-  -- below restructures around that instead of calling this directly.
+  -- callers that need the result synchronously can't use this --
+  -- start_sidekick_agent_pane() below restructures around that instead of calling
+  -- this directly.
   return kinds
 end
 
----The `--kind` a given agent was actually started with is not itself
----reported by `herdr agent list` -- only its `agent` field (the *name*
----passed to `herdr agent start`, which defaults to the kind, per
----M.opts.tools[kind].name). Resolve the same way `M.start` did when it
----launched the agent, so matching stays correct even if a tool overrides
----`name`.
+---herdr agent list's `agent` field is always the bare kind label (e.g.
+---"claude") regardless of the actual unique `name` an agent was started
+---with (confirmed against real `herdr agent list` output -- that unique
+---name shows up in its own separate `name` field instead, which this
+---plugin has no need to read). So a plain kind comparison here is already
+---correct; M.start()'s own uniqueness suffixing (see there) doesn't change
+---what shows up in `agent`.
 ---@param kind string
 ---@return string
 local function agent_name_for_kind(kind)
@@ -205,9 +233,23 @@ function M.start(cwd, kind, on_ready)
   -- the agent is actually starting, not whenever `tools` was configured.
   local cmd = type(tool.cmd) == "function" and tool.cmd() or (tool.cmd or {})
 
+  -- Suffixed with this pane's own id (always unique) rather than passed as
+  -- the bare kind/configured name: reusing that name for a second agent of
+  -- the same kind can fail with agent_name_taken (confirmed for real by
+  -- moving an agent's pane to its own tab, then starting a new one back in
+  -- the original tab -- the exact scope herdr enforces uniqueness within
+  -- isn't confirmed, but colliding at all means it's not simply "per tab").
+  -- This suffix is invisible to agent_name_for_kind()'s own matching, which
+  -- only ever reads the `agent` field (always just the bare kind -- see
+  -- there) rather than this `name`. Lowercased, not just stripped of
+  -- non-word characters: herdr agent names must be lowercase-only (plus
+  -- digits/-/_), and pane ids like "wM:p7" contain uppercase letters --
+  -- confirmed by a real invalid_agent_name error otherwise.
+  local agent_name = (tool.name or kind) .. "-" .. pane.pane_id:gsub("%W", ""):lower()
+
   local ok, start_err
   for _ = 1, M.opts.start_retries do
-    ok, start_err = Herdr.agent_start(tool.name or kind, kind, pane.pane_id, cmd)
+    ok, start_err = Herdr.agent_start(agent_name, kind, pane.pane_id, cmd)
     if ok then
       break
     end
@@ -232,11 +274,12 @@ function M.start(cwd, kind, on_ready)
   end
 end
 
----Reveal our agent for this tab, or start one. `on_ready` fires either way
------ immediately if one's already running, or once a freshly started one is
----confirmed up (including through the kind picker, which is async).
+---Reveal the sidekick agent for this tab, or start one. `on_ready` fires
+---either way -- immediately if one's already running, or once a freshly
+---started one is confirmed up (including through the kind picker, which is
+---async).
 ---@param opts? { kind?: string, on_ready?: fun(pane_id: string) }
-function M.toggle(opts)
+function M.start_sidekick_agent_pane(opts)
   opts = opts or {}
   local cwd = vim.fn.getcwd()
 
@@ -345,9 +388,10 @@ local function send_to_pane(pane_id, opts)
   end
 end
 
----Send text (unsubmitted) to our agent in this tab. If none is running yet,
----opens one first -- same picker as toggle() when more than one tool is
----configured and no `kind` is given -- then sends once it's ready.
+---Send text (unsubmitted) to the sidekick agent in this tab. If none is
+---running yet, opens one first -- same picker as start_sidekick_agent_pane() when
+---more than one tool is configured and no `kind` is given -- then sends
+---once it's ready.
 ---@param opts? { text?: string, range?: [integer, integer], submit?: boolean, focus?: boolean, kind?: string, full_path?: boolean }
 function M.send(opts)
   opts = opts or {}
@@ -362,7 +406,7 @@ function M.send(opts)
   resolve_tab_agent(pane.tab_id, opts.kind, function(agent)
     send_to_pane(agent.pane_id, opts)
   end, function()
-    M.toggle({
+    M.start_sidekick_agent_pane({
       kind = opts.kind,
       on_ready = function(pane_id)
         send_to_pane(pane_id, opts)
@@ -505,17 +549,30 @@ function M.send_selection_to_agent(opts)
   })
 end
 
+-- Tracks the one prompt() float allowed open at a time (unlike annotate()'s
+-- comment boxes, which are fine to have several of at once -- each is tied
+-- to its own file/range, whereas a second prompt would just be another
+-- editor for the same underlying send). Holds { win } or nil.
+local active_prompt
+
 ---Close a prompt() float: the window if still open, then wipe the buffer.
 ---Guarded with is_valid checks since <C-s> and <Esc> both route here on
 ---their own paths and either could already have torn it down.
 ---@param win integer
 ---@param buf integer
 local function close_prompt(win, buf)
+  -- Insert mode is global editor state, not tied to this window -- closing
+  -- the float while still in it would otherwise leave whatever becomes the
+  -- current window right back in insert mode, typing into it unexpectedly.
+  vim.cmd("stopinsert")
   if vim.api.nvim_win_is_valid(win) then
     vim.api.nvim_win_close(win, true)
   end
   if vim.api.nvim_buf_is_valid(buf) then
     vim.api.nvim_buf_delete(buf, { force = true })
+  end
+  if active_prompt and active_prompt.win == win then
+    active_prompt = nil
   end
 end
 
@@ -523,13 +580,25 @@ end
 ---with a selection reference if `prompt()` was invoked from visual mode
 ---(mirrors send()/send_selection() being separate entry points for the same
 ---underlying send, but here one function covers both since the float itself
----is mode-agnostic). `<C-s>` submits the buffer's full contents to the agent
+---is mode-agnostic). `<CR>` submits the buffer's full contents to the agent
 ---immediately; `<C-t>` submits it to a *different* running herdr agent
----instead (mirrors send_to_agent(), same as `<leader>at`); `<Esc>` discards
----it without sending.
+---instead (mirrors send_to_agent(), same as `<leader>at`); `<C-CR>`/`<M-CR>`
+---(Option+Enter) insert a literal newline instead, same keys as the
+---annotate() comment box; `<Esc>` discards it without sending.
 ---@param opts? { kind?: string, full_path?: boolean }
 function M.prompt(opts)
   opts = opts or {}
+
+  -- Only one of these open at a time: refocus it rather than stacking a
+  -- second one on top. Checked before selection_range() below, which exits
+  -- visual mode as a side effect -- no reason to drop the user's selection
+  -- just to refocus an existing box instead of opening a new one.
+  if active_prompt and vim.api.nvim_win_is_valid(active_prompt.win) then
+    vim.api.nvim_set_current_win(active_prompt.win)
+    vim.cmd("startinsert!")
+    return
+  end
+
   -- Captured now, before the float steals the window: selection_range()
   -- reads the '<,'> marks, which only exist while (or just after) visual
   -- mode is active in the buffer the mapping was invoked from.
@@ -551,8 +620,26 @@ function M.prompt(opts)
   local initial = ref and { ref, "" } or { "" }
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, initial)
 
-  local width = math.max(40, math.min(100, math.floor(vim.o.columns * 0.7)))
-  local height = math.max(6, math.min(14, math.floor(vim.o.lines * 0.4)))
+  -- Narrower than before (was up to 100 cols / 70% of the editor): wide
+  -- enough to read comfortably without commonly running past the window's
+  -- right edge or (with a naive left-shift to compensate, tried and
+  -- reverted -- it pushed the box's own left edge into the gutter instead)
+  -- needing one.
+  local width = math.max(40, math.min(80, math.floor(vim.o.columns * 0.6)))
+  -- 2 lines to start, growing (up to max_height, then it scrolls instead)
+  -- to fit however many screen rows the content actually needs -- not just
+  -- its logical line count, but each line's own wrapped height too (a long
+  -- line wrapping past the window's width otherwise leaves it showing a
+  -- truncated, scrolled view -- the "<<<" indicator Neovim uses when a
+  -- window is too short to show a wrapped line in full).
+  local min_height, max_height = 2, 10
+  local function needed_height()
+    local total = 0
+    for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+      total = total + math.max(1, math.ceil(vim.fn.strdisplaywidth(line) / width))
+    end
+    return math.min(max_height, math.max(min_height, total))
+  end
   local win = vim.api.nvim_open_win(buf, true, {
     -- Anchored under the cursor rather than editor-centered, so the prompt
     -- opens right where you're looking instead of jumping your eyes to the
@@ -560,17 +647,34 @@ function M.prompt(opts)
     -- is too close to an edge for the window to fit as given.
     relative = "cursor",
     width = width,
-    height = height,
+    height = needed_height(),
     row = 1,
     col = 0,
     style = "minimal",
     border = "rounded",
-    title = " Agent Prompt ",
+    title = { { " Agent Prompt ", "HerdrSidekickFloatTitle" } },
     title_pos = "center",
-    footer = " [<C-s>] Send  [<C-t>] Other Agent  [<Esc>] Cancel ",
+    footer = { { " [<CR>] Send · [<C-t>] To Other Agent · [<Esc>] Cancel ", "HerdrSidekickFloatFooter" } },
     footer_pos = "center",
   })
+  -- linebreak wraps at word boundaries rather than mid-word (plain `wrap`
+  -- alone breaks at the window edge regardless of where that falls).
   vim.wo[win].wrap = true
+  vim.wo[win].linebreak = true
+  active_prompt = { win = win }
+
+  -- Covers wrapping as you type (TextChangedI does fire for that);
+  -- newline() below additionally calls needed_height() directly since its
+  -- own nvim_buf_set_lines() is a programmatic edit that these don't fire
+  -- for.
+  vim.api.nvim_create_autocmd({ "TextChangedI", "TextChanged" }, {
+    buffer = buf,
+    callback = function()
+      if vim.api.nvim_win_is_valid(win) then
+        vim.api.nvim_win_set_config(win, { height = needed_height() })
+      end
+    end,
+  })
 
   -- `full` swaps the pre-filled reference line for its full-path form --
   -- only if it's still there unedited, since once the user has changed it
@@ -625,17 +729,129 @@ function M.prompt(opts)
     close_prompt(win, buf)
   end
 
-  -- Buffer-local and mapped in both modes: <C-s>/<C-t>/<Esc> work whether
-  -- the user is still typing (insert) or stepped out to normal mode first.
-  -- This deliberately overrides <Esc>'s usual "leave insert mode" behavior
-  -- -- here it always closes the float instead, per the "esc to quit" ask.
+  -- <CR> now means submit, same as annotate()'s comment box, so plain Enter
+  -- no longer inserts a newline on its own -- this replaces that. Splits
+  -- the current line at the cursor rather than feeding a literal <CR>
+  -- through nvim_feedkeys, which would need "n" mode (skip remapping) to
+  -- avoid recursing into this same box's own <CR>-submits mapping.
+  local function newline()
+    local row, col = unpack(vim.api.nvim_win_get_cursor(win))
+    local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1] or ""
+    vim.api.nvim_buf_set_lines(buf, row - 1, row, false, { line:sub(1, col), line:sub(col + 1) })
+    vim.api.nvim_win_set_cursor(win, { row + 1, 0 })
+    vim.api.nvim_win_set_config(win, { height = needed_height() })
+    if vim.fn.mode() ~= "i" then
+      vim.cmd("startinsert")
+    end
+  end
+
+  -- Buffer-local and mapped in both modes: all of these work whether the
+  -- user is still typing (insert) or stepped out to normal mode first. This
+  -- deliberately overrides <Esc>'s usual "leave insert mode" behavior --
+  -- here it always closes the float instead, per the "esc to quit" ask.
   local map_opts = { buffer = buf, nowait = true }
-  vim.keymap.set({ "n", "i" }, "<C-s>", send, map_opts)
+  vim.keymap.set({ "n", "i" }, "<CR>", send, map_opts)
   vim.keymap.set({ "n", "i" }, "<C-t>", send_other, map_opts)
   vim.keymap.set({ "n", "i" }, "<Esc>", cancel, map_opts)
+  vim.keymap.set({ "n", "i" }, "<C-CR>", newline, map_opts)
+  vim.keymap.set({ "n", "i" }, "<M-CR>", newline, map_opts)
 
   vim.api.nvim_win_set_cursor(win, { #initial, 0 })
   vim.cmd("startinsert!")
+end
+
+---Add or edit an annotation for the active visual selection, or the cursor
+---line if there is none -- same selection-or-line rule as prompt()'s
+---reference prefill, via the same selection_range().
+function M.annotate()
+  local range = selection_range()
+  if not range then
+    local line = vim.api.nvim_win_get_cursor(0)[1]
+    range = { line, line }
+  end
+  Annotate.add(vim.api.nvim_get_current_buf(), range)
+end
+
+---Open the floating list of pending annotations (see annotate.lua's list()).
+function M.annotation_list()
+  Annotate.list()
+end
+
+---Batch-send every pending annotation to our agent in this tab, then clear
+---them. Always relative paths (the sidekick agent's cwd matches ours, same
+---as send()'s own default -- unlike send_annotations_to_agent() below, this
+---one isn't cwd-aware since the sidekick agent's cwd is never in question).
+---@param opts? { kind?: string, on_sent?: fun() }
+function M.send_annotations(opts)
+  opts = opts or {}
+  if Annotate.is_empty() then
+    vim.notify("herdr-sidekick: no annotations to send", vim.log.levels.WARN)
+    return
+  end
+  M.send({ text = Annotate.render(false), submit = true, focus = true, kind = opts.kind })
+  Annotate.clear()
+  if opts.on_sent then
+    opts.on_sent()
+  end
+end
+
+---Batch-send every pending annotation to a different running herdr agent,
+---then clear them. Relative-vs-full-path is resolved per the actual target
+---once send_to_agent() knows it, same needs_full_path() prompt()'s <C-t>
+---uses -- `text` is a function for exactly that reason.
+---@param opts? { on_sent?: fun(), on_cancel?: fun() }
+function M.send_annotations_to_agent(opts)
+  opts = opts or {}
+  if Annotate.is_empty() then
+    vim.notify("herdr-sidekick: no annotations to send", vim.log.levels.WARN)
+    return
+  end
+  M.send_to_agent({
+    text = function(agent)
+      return Annotate.render(needs_full_path(agent))
+    end,
+    submit = true,
+    focus = true,
+    on_sent = function()
+      Annotate.clear()
+      if opts.on_sent then
+        opts.on_sent()
+      end
+    end,
+    on_cancel = opts.on_cancel,
+  })
+end
+
+---Send one specific pending annotation to our agent immediately, then
+---remove it from the pending list -- annotate()'s own `<C-s>`, for sending
+---a single comment on the spot rather than adding it to a later batch.
+---Always relative paths, same reasoning as send_annotations()'s own.
+---@param id integer
+---@param opts? { kind?: string }
+function M.send_annotation(id, opts)
+  opts = opts or {}
+  local text = Annotate.render_one(id, false)
+  if not text then
+    return
+  end
+  M.send({ text = text, submit = true, focus = true, kind = opts.kind })
+  Annotate.delete(id)
+end
+
+---Same, but to a different running herdr agent (annotate()'s `<C-t>`) --
+---same per-agent relative-vs-full-path choice as send_annotations_to_agent().
+---@param id integer
+function M.send_annotation_to_agent(id)
+  M.send_to_agent({
+    text = function(agent)
+      return Annotate.render_one(id, needs_full_path(agent))
+    end,
+    submit = true,
+    focus = true,
+    on_sent = function()
+      Annotate.delete(id)
+    end,
+  })
 end
 
 return M
