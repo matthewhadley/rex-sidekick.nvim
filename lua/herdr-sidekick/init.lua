@@ -166,6 +166,24 @@ local function label_maps()
   return workspaces, tabs
 end
 
+---Resolves Herdr.current_pane(), centralizing the "couldn't resolve current
+---pane" notification every call site otherwise repeated on its own. `level`
+---controls whether/how loudly a failure is reported -- nil stays silent
+---(auto_assign_default's best-effort startup check, which just gives up
+---rather than erroring at Neovim launch).
+---@param level? integer vim.log.levels
+---@return table?
+local function resolve_current_pane(level)
+  local pane, err = Herdr.current_pane()
+  if not pane or not pane.tab_id then
+    if level then
+      vim.notify("herdr-sidekick: couldn't resolve current pane: " .. (err or "no tab_id in response"), level)
+    end
+    return nil
+  end
+  return pane
+end
+
 ---@param agent table
 ---@param workspaces table<string, string>
 ---@param tabs table<string, string>
@@ -300,8 +318,8 @@ end
 ---   tab in the same workspace, if it simply happened to be created first).
 ---Zero or multiple candidates at either step: left alone.
 auto_assign_default = function()
-  local pane, err = Herdr.current_pane()
-  if not pane or not pane.tab_id then
+  local pane = resolve_current_pane()
+  if not pane then
     return
   end
 
@@ -453,7 +471,10 @@ function M.start(cwd, kind, on_ready)
     return
   end
 
-  Herdr.focus_agent(pane.pane_id)
+  local focus_ok, focus_err = Herdr.focus_agent(pane.pane_id)
+  if not focus_ok then
+    vim.notify("herdr-sidekick: focus failed: " .. (focus_err or "?"), vim.log.levels.WARN)
+  end
   if on_ready then
     -- `agent start` reports ready the instant the TUI first renders; a paste
     -- landing right then can arrive while its input handler is still
@@ -492,15 +513,16 @@ function M.start_sidekick_agent_pane(opts)
     end
   end
 
-  local pane, err = Herdr.current_pane()
-  if not pane or not pane.tab_id then
-    vim.notify("herdr-sidekick: couldn't resolve current pane: " .. (err or "no tab_id in response"),
-      vim.log.levels.ERROR)
+  local pane = resolve_current_pane(vim.log.levels.ERROR)
+  if not pane then
     return
   end
 
   resolve_tab_agent(pane.tab_id, opts.kind, function(agent)
-    Herdr.focus_agent(agent.pane_id)
+    local focus_ok, focus_err = Herdr.focus_agent(agent.pane_id)
+    if not focus_ok then
+      vim.notify("herdr-sidekick: focus failed: " .. (focus_err or "?"), vim.log.levels.WARN)
+    end
     on_ready(agent.pane_id)
   end, function()
     if opts.kind then
@@ -568,10 +590,22 @@ local function selection_range()
   return { s, e }
 end
 
----Send text (unsubmitted by default) to a specific pane.
----@param pane_id string
----@param opts? { text?: string, range?: [integer, integer], submit?: boolean, focus?: boolean, full_path?: boolean }
-local function send_to_pane(pane_id, opts)
+---Send text (unsubmitted by default) to `agent`'s pane, focusing it
+---afterward -- not a caller-set option; always attempted, but only actually
+---takes effect within the same herdr tab as this Neovim pane (skipped
+---outright otherwise, not just left to fail): with default_agent able to
+---point anywhere (any tab/workspace), a focus request is often for an agent
+---that isn't onscreen at all right now, and jumping the user's view to a
+---different tab on every send would be more disruptive than useful. Takes
+---the full agent record (not just a pane_id) since that decision needs its
+---`tab_id`.
+---@param agent table full agent record, as from `herdr agent list`
+---@param opts? { text?: string, range?: [integer, integer], submit?: boolean, full_path?: boolean }
+---@param own_tab_id? string this Neovim pane's own tab_id, when a caller
+---(send_to_agent()) has already resolved it -- e.g. to filter candidates --
+---so it's reused here instead of a second `herdr pane current` round-trip
+---for the same value. Omit to have it resolved here.
+local function send_to_pane(agent, opts, own_tab_id)
   opts = opts or {}
   local text = opts.text or reference(opts.range, opts.full_path)
   if not text then
@@ -586,13 +620,21 @@ local function send_to_pane(pane_id, opts)
     -- line break in the input, not an Enter submit.
     text = text .. "\n"
   end
-  Herdr.send_text(pane_id, text)
+  Herdr.send_text(agent.pane_id, text)
   if opts.submit then
     vim.wait(M.opts.submit_delay_ms)
-    Herdr.submit(pane_id)
+    Herdr.submit(agent.pane_id)
   end
-  if opts.focus then
-    Herdr.focus_agent(pane_id)
+
+  if own_tab_id == nil then
+    local pane = resolve_current_pane(vim.log.levels.WARN)
+    own_tab_id = pane and pane.tab_id
+  end
+  if own_tab_id == agent.tab_id then
+    local ok, focus_err = Herdr.focus_agent(agent.pane_id)
+    if not ok then
+      vim.notify("herdr-sidekick: focus failed: " .. (focus_err or "?"), vim.log.levels.WARN)
+    end
   end
 end
 
@@ -601,11 +643,11 @@ end
 ---running, otherwise a chooser to start a new one (in this tab) or pick an
 ---existing one, whose result becomes the new default. Nothing is sent if
 ---that chooser is cancelled.
----@param opts? { text?: string, range?: [integer, integer], submit?: boolean, focus?: boolean, kind?: string, full_path?: boolean }
+---@param opts? { text?: string, range?: [integer, integer], submit?: boolean, kind?: string, full_path?: boolean }
 function M.send(opts)
   opts = opts or {}
   resolve_default_agent(opts.kind, function(agent)
-    send_to_pane(agent.pane_id, opts)
+    send_to_pane(agent, opts)
   end)
 end
 
@@ -619,14 +661,13 @@ end
 
 ---Send a reference for the active visual selection to our agent, opening
 ---one first if needed (see send()).
----@param opts? { submit?: boolean, focus?: boolean, kind?: string, full_path?: boolean }
+---@param opts? { submit?: boolean, kind?: string, full_path?: boolean }
 function M.send_selection(opts)
   opts = opts or {}
   local range = selection_range()
   M.send({
     range = range,
     submit = opts.submit,
-    focus = opts.focus,
     kind = opts.kind,
     full_path = opts.full_path,
   })
@@ -674,7 +715,7 @@ end
 ---need to tell a completed send apart from a cancelled picker -- the picker
 ---is async, so a caller that closes its own UI before calling this can't
 ---otherwise distinguish "sent" from "cancelled" to react differently.
----@param opts? { text?: string|fun(agent: table): string, range?: [integer, integer], submit?: boolean, focus?: boolean, exclude_self?: boolean, full_path?: boolean, on_sent?: fun(), on_cancel?: fun() }
+---@param opts? { text?: string|fun(agent: table): string, range?: [integer, integer], submit?: boolean, exclude_self?: boolean, full_path?: boolean, on_sent?: fun(), on_cancel?: fun() }
 function M.send_to_agent(opts)
   opts = opts or {}
   local exclude_self = opts.exclude_self
@@ -684,10 +725,8 @@ function M.send_to_agent(opts)
 
   local own_tab_id
   if exclude_self then
-    local pane, err = Herdr.current_pane()
-    if not pane or not pane.tab_id then
-      vim.notify("herdr-sidekick: couldn't resolve current pane: " .. (err or "no tab_id in response"),
-        vim.log.levels.ERROR)
+    local pane = resolve_current_pane(vim.log.levels.ERROR)
+    if not pane then
       if opts.on_cancel then
         opts.on_cancel()
       end
@@ -712,7 +751,7 @@ function M.send_to_agent(opts)
   end
 
   if #candidates == 1 then
-    send_to_pane(candidates[1].pane_id, resolve_send_opts(opts, candidates[1]))
+    send_to_pane(candidates[1], resolve_send_opts(opts, candidates[1]), own_tab_id)
     if opts.on_sent then
       opts.on_sent()
     end
@@ -727,7 +766,7 @@ function M.send_to_agent(opts)
     end,
   }, function(choice)
     if choice then
-      send_to_pane(choice.pane_id, resolve_send_opts(opts, choice))
+      send_to_pane(choice, resolve_send_opts(opts, choice), own_tab_id)
       if opts.on_sent then
         opts.on_sent()
       end
@@ -738,14 +777,13 @@ function M.send_to_agent(opts)
 end
 
 ---Send a reference for the active visual selection to another agent.
----@param opts? { submit?: boolean, focus?: boolean, exclude_self?: boolean, full_path?: boolean }
+---@param opts? { submit?: boolean, exclude_self?: boolean, full_path?: boolean }
 function M.send_selection_to_agent(opts)
   opts = opts or {}
   local range = selection_range()
   M.send_to_agent({
     range = range,
     submit = opts.submit,
-    focus = opts.focus,
     exclude_self = opts.exclude_self,
     full_path = opts.full_path,
   })
@@ -895,7 +933,7 @@ function M.prompt(opts)
     if vim.trim(text) == "" then
       return
     end
-    M.send({ text = text, submit = true, focus = true, kind = opts.kind })
+    M.send({ text = text, submit = true, kind = opts.kind })
   end
 
   local function send_other()
@@ -914,7 +952,6 @@ function M.prompt(opts)
         return prompt_text(needs_full_path(agent))
       end,
       submit = true,
-      focus = true,
       on_sent = function()
         close_prompt(win, buf)
       end,
@@ -990,7 +1027,7 @@ function M.send_annotations(opts)
     vim.notify("herdr-sidekick: no annotations to send", vim.log.levels.WARN)
     return
   end
-  M.send({ text = Annotate.render(false), submit = true, focus = true, kind = opts.kind })
+  M.send({ text = Annotate.render(false), submit = true, kind = opts.kind })
   Annotate.clear()
   if opts.on_sent then
     opts.on_sent()
@@ -1013,7 +1050,6 @@ function M.send_annotations_to_agent(opts)
       return Annotate.render(needs_full_path(agent))
     end,
     submit = true,
-    focus = true,
     on_sent = function()
       Annotate.clear()
       if opts.on_sent then
@@ -1036,7 +1072,7 @@ function M.send_annotation(id, opts)
   if not text then
     return
   end
-  M.send({ text = text, submit = true, focus = true, kind = opts.kind })
+  M.send({ text = text, submit = true, kind = opts.kind })
   Annotate.delete(id)
 end
 
@@ -1049,7 +1085,6 @@ function M.send_annotation_to_agent(id)
       return Annotate.render_one(id, needs_full_path(agent))
     end,
     submit = true,
-    focus = true,
     on_sent = function()
       Annotate.delete(id)
     end,

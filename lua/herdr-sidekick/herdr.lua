@@ -12,12 +12,31 @@ local function run(args)
   return vim.system(cmd, { text = true }):wait()
 end
 
+---@param result vim.SystemCompleted
+---@return string
+local function cli_error(result)
+  return vim.trim(result.stderr ~= "" and result.stderr or result.stdout or ("exit " .. result.code))
+end
+
+---Runs `args` and reports only whether it succeeded, for commands whose
+---result is just "did it work" (agent_start, focus_agent) rather than a
+---JSON payload to decode.
+---@param args string[]
+---@return boolean, string?
+local function run_ok(args)
+  local result = run(args)
+  if result.code ~= 0 then
+    return false, cli_error(result)
+  end
+  return true
+end
+
 ---@param args string[]
 ---@return table?, string?
 local function call(args)
   local result = run(args)
   if result.code ~= 0 then
-    return nil, vim.trim(result.stderr ~= "" and result.stderr or result.stdout or ("exit " .. result.code))
+    return nil, cli_error(result)
   end
   local ok, decoded = pcall(vim.json.decode, result.stdout)
   if not ok or type(decoded) ~= "table" then
@@ -96,16 +115,13 @@ end
 function M.agent_start(name, kind, pane_id, cmd)
   local args = { "agent", "start", name, "--kind", kind, "--pane", pane_id, "--" }
   vim.list_extend(args, cmd)
-  local result = run(args)
-  if result.code ~= 0 then
-    return false, vim.trim(result.stderr ~= "" and result.stderr or result.stdout or ("exit " .. result.code))
-  end
-  return true
+  return run_ok(args)
 end
 
 ---@param target string pane id (or anything else `herdr agent` accepts as TARGET)
+---@return boolean, string?
 function M.focus_agent(target)
-  run({ "agent", "focus", target })
+  return run_ok({ "agent", "focus", target })
 end
 
 ---@param pane_id string
