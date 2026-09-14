@@ -1,7 +1,7 @@
 # herdr-sidekick
 
-Drive a coding-agent CLI in a real [herdr](https://herdr.dev) pane from
-Neovim, and send file/selection references into it.
+Drive a coding-agent CLI in a real [herdr](https://herdr.dev) pane from 
+Neovim, with ability to send file/selection references and annotaions.
 
 ## Two modes
 
@@ -155,6 +155,7 @@ require("herdr-sidekick").setup({
   ratio = 0.6,          -- the ORIGINAL pane's share of the split, not the new agent pane's
   start_retries = 8,    -- `agent start` retries while the pane's shell boots
   start_retry_ms = 400,
+  submit_delay_ms = 200, -- gap between pasting text and the Enter that submits it
 })
 ```
 

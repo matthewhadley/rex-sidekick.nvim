@@ -1,14 +1,12 @@
 -- herdr-sidekick.annotate: build up per-line/range comments as you read
 -- through code, then batch-send all of them to the agent in one shot.
 --
--- Modeled on chpeters/annotator.nvim's comment flow -- a small floating box
--- per annotation, a gutter sign so you can see what's marked (the comment
--- text itself only shows in the list view or the live preview highlight,
--- not written inline into the buffer), re-annotating an already-annotated
--- spot edits it in place rather than stacking a duplicate -- but scoped to
--- a single "comment" kind (no suggest/delete/label variants) and wired into
--- herdr-sidekick's own send()/send_to_agent() for the batch step, rather
--- than an export hook.
+-- A small floating box per annotation, a gutter sign so you can see what's
+-- marked (the comment text itself only shows in the list view or the live
+-- preview highlight, not written inline into the buffer), and re-annotating
+-- an already-annotated spot edits it in place rather than stacking a
+-- duplicate. Wired into herdr-sidekick's own send()/send_to_agent() for the
+-- batch step.
 --
 -- Pure UI + storage: this module knows nothing about herdr or agents.
 -- init.lua's M.annotate()/M.annotation_list()/M.send_annotations*() do that
@@ -324,10 +322,10 @@ local function open_dialog(initial_text, callback)
 end
 
 ---Add or edit an annotation for `range` on `bufnr`. Matches against pending
----annotations by file + exact current range, mirroring annotator.nvim:
----re-annotating an already-annotated spot edits it instead of stacking a
----duplicate. Saving with the box left empty removes an existing annotation
----(a "clear this" gesture); a new one just isn't created.
+---annotations by file + exact current range: re-annotating an
+---already-annotated spot edits it instead of stacking a duplicate. Saving
+---with the box left empty removes an existing annotation (a "clear this"
+---gesture); a new one just isn't created.
 ---@param bufnr integer
 ---@param range [integer, integer]
 function M.add(bufnr, range)

@@ -1,16 +1,13 @@
 -- herdr-sidekick: drive a coding-agent CLI in a real herdr pane from Neovim,
--- and send file/selection references into it without submitting.
+-- with ability to send file/selection references and annotaions.
 --
--- Written from scratch after two existing approaches didn't hold up:
--- folke/sidekick.nvim embeds the CLI tool in a Neovim `:terminal`, which
--- makes it invisible to herdr's agent tracking (annotate, catchup, memex,
--- herdr-topbar, `herdr agent list` -- all of it works by inspecting a
--- *pane's* foreground process, and that process is nvim, never claude, for
--- anything run inside it). UN-9BOT/sidekick_herdr tried to patch sidekick
--- into using herdr as a session backend, but it calls `herdr agent start`
--- with `--cwd`/`--no-focus` flags that don't exist on herdr 0.9.0 -- that
--- CLI now requires an existing `--pane` already at a shell prompt, plus
--- `--kind`. This plugin only ever calls the herdr CLI as it actually is.
+-- The agent runs in its own herdr pane rather than a Neovim `:terminal`,
+-- because herdr's agent tracking (annotate, catchup, memex, herdr-topbar,
+-- `herdr agent list`) works by inspecting a *pane's* foreground process --
+-- embedding the CLI inside nvim's terminal would make that process nvim,
+-- never claude, so none of that tracking would see it. This plugin only
+-- ever calls the herdr CLI as it actually is: `herdr agent start` requires
+-- an existing `--pane` already at a shell prompt, plus `--kind`.
 --
 -- Two independent flows:
 --  - sidekick agent: start_sidekick_agent_pane()/send()/send_selection()/prompt()
@@ -86,6 +83,15 @@ local defaults = {
   ratio = 0.6,
   start_retries = 8, -- `agent start` retries while the split's shell boots
   start_retry_ms = 400,
+  -- Gap between pasting text and sending the Enter that submits it, when
+  -- submitting at all. Some agent CLIs' input handlers need a moment to
+  -- digest a longer paste before they're ready for the next keystroke --
+  -- confirmed for real with codex (a submit landing right after the paste
+  -- went unsubmitted, though pressing Enter manually moments later worked
+  -- fine); claude hasn't shown the same issue, but the delay is cheap
+  -- enough to apply unconditionally rather than needing to know which kind
+  -- is on the other end.
+  submit_delay_ms = 200,
 }
 
 M.opts = vim.deepcopy(defaults)
@@ -381,6 +387,7 @@ local function send_to_pane(pane_id, opts)
   end
   Herdr.send_text(pane_id, text)
   if opts.submit then
+    vim.wait(M.opts.submit_delay_ms)
     Herdr.submit(pane_id)
   end
   if opts.focus then
