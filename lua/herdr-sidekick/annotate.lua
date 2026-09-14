@@ -75,16 +75,27 @@ end
 ---while the buffer is loaded (so edits above it keep the numbers correct);
 ---falls back to the range captured at its last edit once the buffer's gone.
 ---@param a herdr-sidekick.Annotation
+---@param target_bufnr? integer reopened buffer to use for bounds checking
 ---@return integer, integer
-local function current_range(a)
+local function current_range(a, target_bufnr)
+  local start_line, end_line = a.start_line, a.end_line
   if vim.api.nvim_buf_is_loaded(a.bufnr) then
     local ok, mark = pcall(vim.api.nvim_buf_get_extmark_by_id, a.bufnr, ns, a.extmark_id, { details = true })
     if ok and mark and mark[1] then
       local end_row = (mark[3] and mark[3].end_row) or mark[1]
-      return mark[1] + 1, end_row + 1
+      start_line, end_line = mark[1] + 1, end_row + 1
     end
   end
-  return a.start_line, a.end_line
+  -- Deleting the annotated tail can leave an extmark just past EOF. Keep
+  -- the comment attached to the nearest surviving line, including in an
+  -- emptied buffer. The extmark itself stays intact so undo restores it.
+  local bufnr = target_bufnr or a.bufnr
+  if vim.api.nvim_buf_is_loaded(bufnr) then
+    local last = vim.api.nvim_buf_line_count(bufnr)
+    start_line = math.max(1, math.min(start_line, last))
+    end_line = math.max(start_line, math.min(end_line, last))
+  end
+  return start_line, end_line
 end
 
 ---Every pending annotation, grouped by file (alphabetically) and ordered by
@@ -597,7 +608,7 @@ function M.list()
     previewed = true
     preview_bufnr = target
 
-    local s, e = current_range(a)
+    local s, e = current_range(a, target)
     vim.api.nvim_win_set_cursor(origin_win, { s, 0 })
     vim.api.nvim_win_call(origin_win, function()
       vim.cmd("normal! zz")
@@ -696,7 +707,6 @@ function M.list()
     if not a then
       return
     end
-    local s = current_range(a)
     close()
     if not vim.api.nvim_win_is_valid(origin_win) then
       return
@@ -711,6 +721,7 @@ function M.list()
     local target = vim.fn.bufadd(a.file)
     vim.fn.bufload(target)
     vim.api.nvim_win_set_buf(origin_win, target)
+    local s = current_range(a, target)
     vim.api.nvim_win_set_cursor(origin_win, { s, 0 })
     vim.api.nvim_set_current_win(origin_win)
   end, map_opts)

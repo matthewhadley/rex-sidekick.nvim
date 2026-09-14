@@ -100,10 +100,11 @@ end, { desc = "herdr-sidekick: assign default sidekick agent" })
   (any tab or workspace, skipped when there's only one candidate) to assign
   as the one `send()` targets from now on. The current default, if it's
   still running, is marked with a leading `*` in that list.
-- `send({ text?, range?, submit?, kind?, full_path? })` -- sends text into
+- `send({ text?, range?, submit?, kind?, full_path?, on_sent?, on_cancel? })` -- sends text into
   the target agent's input, unsubmitted by default. With no `text`, sends a
-  reference to the current file (`path/to/file.lua`, cwd-relative unless
-  `full_path` is set), or `path/to/file.lua:12-34` if `range` is given.
+  reference to the current file, or `path/to/file.lua:12-34` if `range` is
+  given. Paths default to absolute when the target agent's cwd differs
+  from ours or is unknown, and relative otherwise; `full_path` overrides this.
   Focuses the pane afterward automatically, but only when it's in this
   Neovim pane's own herdr tab -- not attempted at all otherwise, same for
   every other function here that ends up sending somewhere. The target is
@@ -112,25 +113,33 @@ end, { desc = "herdr-sidekick: assign default sidekick agent" })
   running, shows a chooser to either start a new one in this tab or pick
   one of the other running agents -- whichever is chosen becomes the new
   default. Nothing is sent if that chooser is cancelled. `kind` only
-  applies to the "start a new one" branch of that chooser.
+  applies to the "start a new one" branch of that chooser. `on_sent` runs
+  after successful delivery; `on_cancel` runs if selection is cancelled,
+  agent startup fails, or delivery fails.
 - `send_selection({ submit?, kind?, full_path? })` -- reference for the
   active visual selection, to the sidekick agent.
 - `prompt({ kind?, full_path? })` -- opens a floating multiline input,
   pre-filled with a reference to the active visual selection if there is
   one (blank otherwise). `<CR>` sends the buffer's contents to the sidekick
-  agent and submits; `<C-t>` sends it to a different running herdr agent instead,
-  swapping a still-unedited pre-filled reference for its full-path form
-  when the target agent's cwd differs from ours; `<C-CR>`/`<M-CR>`
+  agent and submits; `<C-t>` sends it to a different running herdr agent instead.
+  Both send keys swap a still-unedited pre-filled reference for its full-path
+  form when the target agent's cwd differs from ours (unless `full_path`
+  overrides this). Cancelling a picker or a failed send keeps the draft open.
+  `<C-CR>`/`<M-CR>`
   (Option+Enter) insert a literal newline; `<Esc>` closes without sending.
 - `send_to_agent({ text?, range?, submit?, exclude_self?, full_path?, on_sent?, on_cancel? })`
   -- same as `send()`, but to a running herdr agent outside this tab: sends
   directly if there's exactly one other agent, otherwise shows a picker
-  listing each candidate as `kind  [workspace:tab]  cwd`. `exclude_self`
+  listing each candidate as `kind  name  [workspace:tab]  cwd`. `exclude_self`
   defaults to `true`. `full_path`, left unset, defaults to full path if the
   chosen agent's cwd differs from ours, relative if it matches. `on_sent`/
   `on_cancel` are optional callbacks for the send outcome.
 - `send_selection_to_agent({ submit?, exclude_self?, full_path? })`
   -- selection version.
+
+Every running-agent picker shows both kind and name. The new-agent kind
+picker shows the configured name; starting the agent appends a pane suffix
+to make that name unique.
 
 ## Annotations
 
@@ -167,7 +176,10 @@ all to the agent in one batch.
   different running herdr agent (a picker if there's more than one).
 
 Annotations are in-memory only -- they don't persist across a Neovim
-restart, and a batch send clears them.
+restart. Successful sends remove the sent annotations; cancelling selection
+or a failed send leaves them pending. References use absolute paths when
+the receiving agent's cwd differs from ours. If edits delete an annotated
+tail of a loaded buffer, its range is clamped to the nearest surviving line.
 
 ## Configuration
 
@@ -203,4 +215,10 @@ that always starts an agent pane alongside Neovim's own.
 
 ## Status
 
-First pass, unverified against a live herdr session.
+Regression tests run in headless Neovim with mocked herdr responses:
+
+```sh
+NVIM_LOG_FILE=/tmp/herdr-sidekick-test.log nvim --headless -u NONE -i NONE -l tests/regression.lua
+```
+
+Live herdr integration remains unverified.

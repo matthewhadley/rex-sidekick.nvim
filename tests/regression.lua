@@ -1,0 +1,276 @@
+-- Run from the repository root:
+-- NVIM_LOG_FILE=/tmp/herdr-sidekick-test.log nvim --headless -u NONE -i NONE -l tests/regression.lua
+vim.opt.rtp:prepend(vim.fn.getcwd())
+local real_system = vim.system
+local passed = 0
+local M, A, H, source, agents, calls, pending, notices, fail
+local serial = 0
+
+local function eq(actual, expected)
+  assert(vim.deep_equal(actual, expected), vim.inspect(actual) .. ' ~= ' .. vim.inspect(expected))
+end
+local function contains(text, needle)
+  assert(text and text:find(needle, 1, true), vim.inspect(text) .. ' missing ' .. needle)
+end
+local function key(lhs)
+  for _, map in ipairs(vim.api.nvim_buf_get_keymap(0, 'n')) do
+    if map.lhs == lhs then map.callback(); return end
+  end
+  error('Missing mapping: ' .. lhs)
+end
+local function reset()
+  vim.cmd('stopinsert')
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_config(win).relative ~= '' then vim.api.nvim_win_close(win, true) end
+  end
+  for _, module in ipairs({'herdr-sidekick', 'herdr-sidekick.annotate', 'herdr-sidekick.herdr'}) do
+    package.loaded[module] = nil
+  end
+  calls, pending, notices, fail = {}, nil, {}, nil
+  agents = {{pane_id='agent1', tab_id='other', workspace_id='ws', agent='claude', name='reviewer', cwd='/tmp/other-project'}}
+  vim.notify = function(message) table.insert(notices, message) end
+  vim.ui.select = function(items, opts, callback)
+    pending = {items=items, opts=opts, callback=callback}
+  end
+  vim.system = function(cmd)
+    table.insert(calls, cmd)
+    local failed = fail == cmd[2] .. ' ' .. cmd[3]
+    return {wait=function()
+      return {code=failed and 1 or 0, stdout='', stderr=failed and 'pane not found' or ''}
+    end}
+  end
+  H = require('herdr-sidekick.herdr')
+  H.list_agents = function() return agents end
+  H.list_tabs = function() return {} end
+  H.list_workspaces = function() return {} end
+  H.current_pane = function() return {pane_id='nvim', tab_id='own', workspace_id='ws'} end
+  H.focus_agent = function() return true end
+  M = require('herdr-sidekick')
+  A = require('herdr-sidekick.annotate')
+  M.setup({submit_delay_ms=0, start_retries=1, start_retry_ms=0})
+  source = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_set_current_buf(source)
+  serial = serial + 1
+  vim.api.nvim_buf_set_name(source, vim.fn.getcwd() .. '/example-' .. serial .. '.lua')
+  vim.api.nvim_buf_set_lines(source, 0, -1, false, {'one', 'two', 'three', 'four'})
+end
+local function add(range)
+  vim.api.nvim_set_current_buf(source)
+  A.add(source, range or {2,2})
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, {'Please fix this'})
+  key('<CR>')
+end
+local function choose(index)
+  local picker = assert(pending)
+  pending = nil
+  picker.callback(index and picker.items[index] or nil)
+end
+local function test(name, fn)
+  reset()
+  local ok, err = pcall(fn)
+  if not ok then error(name .. ': ' .. tostring(err)) end
+  passed = passed + 1
+  print('ok: ' .. name)
+end
+
+for _, single in ipairs({false, true}) do
+  test(single and 'single annotation cancellation' or 'batch cancellation', function()
+    add()
+    local callback_count = 0
+    if single then M.send_annotation(1)
+    else M.send_annotations({on_sent=function() callback_count=callback_count+1 end}) end
+    assert(not A.is_empty())
+    assert(pending)
+    choose(nil)
+    assert(not A.is_empty())
+    eq(#calls, 0)
+    eq(callback_count, 0)
+  end)
+end
+
+for _, other in ipairs({false, true}) do
+  for _, command in ipairs({'pane send-text', 'pane send-keys'}) do
+    test((other and 'other' or 'default') .. ' retains annotations on ' .. command .. ' failure', function()
+      if not other then M.assign_default_agent() end
+      add()
+      fail = command
+      local count, cancelled = 0, 0
+      local send = other and M.send_annotations_to_agent or M.send_annotations
+      send({on_sent=function() count=count+1 end, on_cancel=function() cancelled=cancelled+1 end})
+      assert(not A.is_empty())
+      eq(count, 0)
+      eq(cancelled, 1)
+      eq(#calls, command == 'pane send-text' and 1 or 2)
+      contains(notices[#notices], 'pane not found')
+      fail = nil
+      calls = {}
+      send({on_sent=function() count=count+1 end})
+      assert(A.is_empty())
+      eq(count, 1)
+      eq(#calls, 2)
+      contains(calls[1][5], vim.api.nvim_buf_get_name(source) .. ':2-2')
+    end)
+  end
+end
+
+test('prompt survives cancellation and paste failure, closes on success', function()
+  M.prompt()
+  local prompt_buf = vim.api.nvim_get_current_buf()
+  vim.api.nvim_buf_set_lines(prompt_buf, 0, -1, false, {'Keep this draft'})
+  key('<CR>')
+  assert(vim.api.nvim_buf_is_valid(prompt_buf))
+  choose(nil)
+  eq(vim.api.nvim_get_current_buf(), prompt_buf)
+  eq(vim.api.nvim_buf_get_lines(prompt_buf, 0, -1, false), {'Keep this draft'})
+  key('<CR>')
+  fail = 'pane send-text'
+  choose(2)
+  assert(vim.api.nvim_buf_is_valid(prompt_buf))
+  fail = nil
+  key('<CR>')
+  assert(not vim.api.nvim_buf_is_valid(prompt_buf))
+  eq(calls[#calls][3], 'send-keys')
+end)
+
+test('failed new-agent start preserves prompt', function()
+  agents = {}
+  H.split_pane = function() return nil, 'split failed' end
+  M.prompt()
+  local prompt_buf = vim.api.nvim_get_current_buf()
+  vim.api.nvim_buf_set_lines(prompt_buf, 0, -1, false, {'Keep after start failure'})
+  key('<CR>')
+  choose(1)
+  assert(vim.api.nvim_buf_is_valid(prompt_buf))
+  eq(vim.api.nvim_get_current_buf(), prompt_buf)
+  eq(#calls, 0)
+end)
+
+test('references follow target cwd and respect explicit overrides', function()
+  M.assign_default_agent()
+  local full = vim.api.nvim_buf_get_name(source)
+  local relative = vim.fn.fnamemodify(full, ':.')
+  M.send({range={1,2}})
+  eq(calls[#calls][5], full .. ':1-2\n')
+  M.send({full_path=false})
+  eq(calls[#calls][5], relative .. '\n')
+  agents[1].cwd = vim.fn.getcwd()
+  M.send()
+  eq(calls[#calls][5], relative .. '\n')
+  M.send({full_path=true})
+  eq(calls[#calls][5], full .. '\n')
+end)
+
+test('file reference survives asynchronous window changes', function()
+  local full = vim.api.nvim_buf_get_name(source)
+  M.send({range={1,2}})
+  vim.api.nvim_set_current_buf(vim.api.nvim_create_buf(false, true))
+  choose(2)
+  eq(calls[1][5], full .. ':1-2\n')
+end)
+
+for _, full_path in ipairs({'auto', false}) do
+  test('visual prompt path: ' .. tostring(full_path), function()
+    M.assign_default_agent()
+    local full = vim.api.nvim_buf_get_name(source)
+    vim.cmd('normal! ggVj')
+    eq(vim.fn.mode(), 'V')
+    local opts = {}
+    if full_path ~= 'auto' then opts.full_path = full_path end
+    M.prompt(opts)
+    key('<CR>')
+    local path = full_path == 'auto' and full or vim.fn.fnamemodify(full, ':.')
+    eq(calls[1][5], path .. ':1-2\n')
+  end)
+end
+
+test('custom name still reveals agent by kind', function()
+  agents[1].tab_id = 'own'
+  M.setup({tools={claude={name='custom'}}})
+  H.split_pane = function() error('must reveal the existing agent') end
+  local ready = false
+  M.start_sidekick_agent_pane({kind='claude', on_ready=function() ready=true end})
+  assert(ready)
+end)
+
+test('every running-agent picker displays kind and name', function()
+  agents[2] = {pane_id='agent2', tab_id='other', workspace_id='ws', agent='codex', name='implementer', cwd='/tmp'}
+  local function check(skip)
+    assert(pending)
+    for index, agent in ipairs(pending.items) do
+      if not skip or index > 1 then
+        local label = pending.opts.format_item(agent)
+        contains(label, agent.agent)
+        contains(label, agent.name)
+      end
+    end
+    choose(nil)
+  end
+  M.assign_default_agent(); check()
+  M.send(); check(true)
+  M.send_to_agent(); check()
+  agents[1].tab_id, agents[2].tab_id = 'own', 'own'
+  M.start_sidekick_agent_pane(); check()
+end)
+
+test('deleted annotated tail and emptied buffer remain navigable', function()
+  add({4,4})
+  vim.api.nvim_buf_set_lines(source, 3, -1, false, {})
+  contains(A.render(false), ':3-3\n')
+  A.list()
+  key('<CR>')
+  eq(vim.api.nvim_win_get_cursor(0)[1], 3)
+  vim.api.nvim_buf_set_lines(source, 0, -1, false, {})
+  contains(A.render(false), ':1-1\n')
+  A.list()
+  key('q')
+  eq(vim.api.nvim_get_current_buf(), source)
+end)
+
+test('new-agent picker shows configured names and preserves cancellation', function()
+  agents = {}
+  M.setup({tools={claude={name='reviewer'}, codex={name='implementer'}}})
+  local cancelled = false
+  M.send({text='draft', on_cancel=function() cancelled=true end})
+  choose(1)
+  eq(pending.opts.prompt, 'Start which agent?')
+  for _, kind in ipairs(pending.items) do
+    local label = pending.opts.format_item(kind)
+    contains(label, kind)
+    contains(label, M.opts.tools[kind].name)
+  end
+  choose(nil)
+  assert(cancelled)
+  eq(#calls, 0)
+end)
+
+test('single annotation successful send uses target path and removes only itself', function()
+  add({1,1})
+  add({3,3})
+  M.send_annotation(1)
+  assert(A.render_one(1, false))
+  choose(2)
+  eq(A.render_one(1, false), nil)
+  assert(A.render_one(2, false))
+  contains(calls[1][5], vim.api.nvim_buf_get_name(source) .. ':1-1')
+end)
+
+test('process launch failure retains pending annotations', function()
+  M.assign_default_agent()
+  add()
+  vim.system = function() error('herdr executable missing') end
+  M.send_annotations()
+  assert(not A.is_empty())
+  contains(notices[#notices], 'herdr executable missing')
+end)
+
+test('missing text does not report a successful send', function()
+  M.assign_default_agent()
+  local count = 0
+  M.send({text=function() return nil end, on_sent=function() count=count+1 end})
+  eq(count, 0)
+  eq(#calls, 0)
+end)
+
+vim.system = real_system
+print(string.format('%d regression tests passed', passed))
+vim.cmd('qa!')

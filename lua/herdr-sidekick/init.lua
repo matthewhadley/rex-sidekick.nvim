@@ -138,20 +138,6 @@ local function pick_kind()
   return kinds
 end
 
----herdr agent list's `agent` field is always the bare kind label (e.g.
----"claude") regardless of the actual unique `name` an agent was started
----with (confirmed against real `herdr agent list` output -- that unique
----name shows up in its own separate `name` field instead, which this
----plugin has no need to read). So a plain kind comparison here is already
----correct; M.start()'s own uniqueness suffixing (see there) doesn't change
----what shows up in `agent`.
----@param kind string
----@return string
-local function agent_name_for_kind(kind)
-  local tool = M.opts.tools[kind]
-  return (tool and tool.name) or kind
-end
-
 ---Workspace/tab id -> label, for a readable picker entry (`herdr agent list`
 ---only carries the ids).
 ---@return table<string, string>, table<string, string>
@@ -191,7 +177,8 @@ end
 local function describe_agent(agent, workspaces, tabs)
   local ws = workspaces[agent.workspace_id] or agent.workspace_id or "?"
   local tab = tabs[agent.tab_id] or agent.tab_id or "?"
-  return string.format("%-8s [%s:%s]  %s", agent.agent or "?", ws, tab, vim.fn.fnamemodify(agent.cwd or "", ":~"))
+  return string.format("%-8s %s  [%s:%s]  %s", agent.agent or "?", agent.name or "?",
+    ws, tab, vim.fn.fnamemodify(agent.cwd or "", ":~"))
 end
 
 -- The explicitly-assigned default sidekick agent (M.assign_default_agent(),
@@ -254,7 +241,8 @@ end
 ---`on_agent` fires once a default is resolved, one way or another.
 ---@param kind? string only relevant to the "start a new one" branch
 ---@param on_agent fun(agent: table)
-local function resolve_default_agent(kind, on_agent)
+---@param on_cancel? fun()
+local function resolve_default_agent(kind, on_agent, on_cancel)
   if default_agent then
     for _, agent in ipairs(Herdr.list_agents()) do
       if agent.pane_id == default_agent.pane_id then
@@ -282,6 +270,7 @@ local function resolve_default_agent(kind, on_agent)
     end,
   }, function(choice)
     if not choice then
+      if on_cancel then on_cancel() end
       return
     end
     if choice ~= start_new then
@@ -296,6 +285,7 @@ local function resolve_default_agent(kind, on_agent)
       on_ready = function()
         on_agent(default_agent)
       end,
+      on_cancel = on_cancel,
     })
   end)
 end
@@ -377,11 +367,11 @@ end
 ---@param kind? string
 ---@param on_found fun(agent: table)
 ---@param on_none? fun()
-local function resolve_tab_agent(tab_id, kind, on_found, on_none)
-  local name = kind and agent_name_for_kind(kind)
+---@param on_cancel? fun()
+local function resolve_tab_agent(tab_id, kind, on_found, on_none, on_cancel)
   local candidates = {}
   for _, agent in ipairs(Herdr.list_agents()) do
-    if agent.tab_id == tab_id and (not name or agent.agent == name) then
+    if agent.tab_id == tab_id and (not kind or agent.agent == kind) then
       table.insert(candidates, agent)
     end
   end
@@ -406,6 +396,8 @@ local function resolve_tab_agent(tab_id, kind, on_found, on_none)
   }, function(choice)
     if choice then
       on_found(choice)
+    elseif on_cancel then
+      on_cancel()
     end
   end)
 end
@@ -416,11 +408,13 @@ end
 ---@param cwd string
 ---@param kind string
 ---@param on_ready? fun(pane_id: string) called once the agent is confirmed running
-function M.start(cwd, kind, on_ready)
+---@param on_cancel? fun() called if starting fails
+function M.start(cwd, kind, on_ready, on_cancel)
   cwd = cwd or vim.fn.getcwd()
   local tool = M.opts.tools[kind]
   if not tool then
     vim.notify("herdr-sidekick: unknown tool `" .. tostring(kind) .. "`", vim.log.levels.ERROR)
+    if on_cancel then on_cancel() end
     return
   end
 
@@ -435,6 +429,7 @@ function M.start(cwd, kind, on_ready)
   if not pane or not pane.pane_id then
     vim.notify("herdr-sidekick: pane split failed: " .. (split_err or "no pane_id in response"),
       vim.log.levels.ERROR)
+    if on_cancel then on_cancel() end
     return
   end
 
@@ -449,9 +444,8 @@ function M.start(cwd, kind, on_ready)
   -- moving an agent's pane to its own tab, then starting a new one back in
   -- the original tab -- the exact scope herdr enforces uniqueness within
   -- isn't confirmed, but colliding at all means it's not simply "per tab").
-  -- This suffix is invisible to agent_name_for_kind()'s own matching, which
-  -- only ever reads the `agent` field (always just the bare kind -- see
-  -- there) rather than this `name`. Lowercased, not just stripped of
+  -- Matching reads the `agent` field (the bare kind), independently of
+  -- this name. Lowercased, not just stripped of
   -- non-word characters: herdr agent names must be lowercase-only (plus
   -- digits/-/_), and pane ids like "wM:p7" contain uppercase letters --
   -- confirmed by a real invalid_agent_name error otherwise.
@@ -468,6 +462,7 @@ function M.start(cwd, kind, on_ready)
 
   if not ok then
     vim.notify("herdr-sidekick: agent start failed: " .. (start_err or "?"), vim.log.levels.ERROR)
+    if on_cancel then on_cancel() end
     return
   end
 
@@ -494,7 +489,7 @@ end
 ---explicit start/reveal here (`<leader>ac`/`<leader>ax`/`<leader>aa`, or
 ---resolve_default_agent()'s own "start a new one" branch above) is exactly
 ---the same "I want THIS one" signal as picking it from a chooser.
----@param opts? { kind?: string, on_ready?: fun(pane_id: string) }
+---@param opts? { kind?: string, on_ready?: fun(pane_id: string), on_cancel?: fun() }
 function M.start_sidekick_agent_pane(opts)
   opts = opts or {}
   local cwd = vim.fn.getcwd()
@@ -502,11 +497,18 @@ function M.start_sidekick_agent_pane(opts)
 
   ---@param pane_id string
   local function on_ready(pane_id)
+    local found
     for _, agent in ipairs(Herdr.list_agents()) do
       if agent.pane_id == pane_id then
         default_agent = agent
+        found = true
         break
       end
+    end
+    if not found then
+      vim.notify("herdr-sidekick: agent is no longer running", vim.log.levels.WARN)
+      if opts.on_cancel then opts.on_cancel() end
+      return
     end
     if user_on_ready then
       user_on_ready(pane_id)
@@ -515,6 +517,7 @@ function M.start_sidekick_agent_pane(opts)
 
   local pane = resolve_current_pane(vim.log.levels.ERROR)
   if not pane then
+    if opts.on_cancel then opts.on_cancel() end
     return
   end
 
@@ -526,24 +529,32 @@ function M.start_sidekick_agent_pane(opts)
     on_ready(agent.pane_id)
   end, function()
     if opts.kind then
-      M.start(cwd, opts.kind, on_ready)
+      M.start(cwd, opts.kind, on_ready, opts.on_cancel)
       return
     end
 
     local kinds = pick_kind()
     if not kinds then
+      if opts.on_cancel then opts.on_cancel() end
       return
     end
     if type(kinds) == "string" then
-      M.start(cwd, kinds, on_ready)
+      M.start(cwd, kinds, on_ready, opts.on_cancel)
       return
     end
-    vim.ui.select(kinds, { prompt = "Start which agent?" }, function(choice)
+    vim.ui.select(kinds, {
+      prompt = "Start which agent?",
+      format_item = function(kind)
+        return string.format("%-8s %s", kind, M.opts.tools[kind].name or kind)
+      end,
+    }, function(choice)
       if choice then
-        M.start(cwd, choice, on_ready)
+        M.start(cwd, choice, on_ready, opts.on_cancel)
+      elseif opts.on_cancel then
+        opts.on_cancel()
       end
     end)
-  end)
+  end, opts.on_cancel)
 end
 
 ---A bare reference to the current file, or `path:Lstart-Lend` for a range.
@@ -590,6 +601,55 @@ local function selection_range()
   return { s, e }
 end
 
+---True if `agent`'s cwd differs from Neovim's current one (or is unknown),
+---meaning a relative path reference could resolve against the wrong project
+---once it lands there. ":p" on both sides normalizes trailing slashes so a
+---bare string compare doesn't false-negative on that alone. Freshly reads
+---vim.fn.getcwd() every call rather than caching it, since a caller can
+---:cd mid-session.
+---@param agent table
+---@return boolean
+local function needs_full_path(agent)
+  if not agent.cwd then
+    return true
+  end
+  return vim.fn.fnamemodify(agent.cwd, ":p") ~= vim.fn.fnamemodify(vim.fn.getcwd(), ":p")
+end
+
+---Resolve `opts` against the agent about to receive it: an `opts.text`
+---function (`fun(agent): string`, rather than a plain string) is called with
+---it, for a caller that builds agent-specific content (e.g. prompt()'s
+---relative-vs-full-path choice) without knowing the target ahead of
+---either send route's picker, which may resolve it asynchronously.
+---@param opts table
+---@param agent table
+---@return table
+local function resolve_send_opts(opts, agent)
+  if type(opts.text) == "function" then
+    local resolved = vim.tbl_extend("force", {}, opts)
+    resolved.text = opts.text(agent)
+    return resolved
+  end
+  return opts
+end
+
+-- Capture the source before an asynchronous picker can change windows.
+local function prepare_send_opts(opts)
+  opts = vim.tbl_extend("force", {}, opts or {})
+  if opts.text == nil then
+    local relative, full = reference(opts.range, false), reference(opts.range, true)
+    local cwd = vim.fn.fnamemodify(vim.fn.getcwd(), ":p")
+    opts.text = function(agent)
+      local use_full = opts.full_path
+      if use_full == nil then
+        use_full = not agent.cwd or vim.fn.fnamemodify(agent.cwd, ":p") ~= cwd
+      end
+      return use_full and full or relative
+    end
+  end
+  return opts
+end
+
 ---Send text (unsubmitted by default) to `agent`'s pane, focusing it
 ---afterward -- not a caller-set option; always attempted, but only actually
 ---takes effect within the same herdr tab as this Neovim pane (skipped
@@ -605,11 +665,12 @@ end
 ---(send_to_agent()) has already resolved it -- e.g. to filter candidates --
 ---so it's reused here instead of a second `herdr pane current` round-trip
 ---for the same value. Omit to have it resolved here.
+---@return boolean
 local function send_to_pane(agent, opts, own_tab_id)
   opts = opts or {}
-  local text = opts.text or reference(opts.range, opts.full_path)
+  local text = opts.text
   if not text then
-    return
+    return false
   end
   if not opts.submit then
     -- Leaves the cursor on a fresh line so you can start typing your own
@@ -620,10 +681,18 @@ local function send_to_pane(agent, opts, own_tab_id)
     -- line break in the input, not an Enter submit.
     text = text .. "\n"
   end
-  Herdr.send_text(agent.pane_id, text)
+  local ok, err = Herdr.send_text(agent.pane_id, text)
+  if not ok then
+    vim.notify("herdr-sidekick: send failed: " .. (err or "?"), vim.log.levels.ERROR)
+    return false
+  end
   if opts.submit then
     vim.wait(M.opts.submit_delay_ms)
-    Herdr.submit(agent.pane_id)
+    ok, err = Herdr.submit(agent.pane_id)
+    if not ok then
+      vim.notify("herdr-sidekick: submit failed (text was pasted): " .. (err or "?"), vim.log.levels.ERROR)
+      return false
+    end
   end
 
   if own_tab_id == nil then
@@ -636,6 +705,16 @@ local function send_to_pane(agent, opts, own_tab_id)
       vim.notify("herdr-sidekick: focus failed: " .. (focus_err or "?"), vim.log.levels.WARN)
     end
   end
+  return true
+end
+
+local function deliver(agent, opts, own_tab_id)
+  local sent = send_to_pane(agent, resolve_send_opts(opts, agent), own_tab_id)
+  if sent then
+    if opts.on_sent then opts.on_sent() end
+  elseif opts.on_cancel then
+    opts.on_cancel()
+  end
 end
 
 ---Send text (unsubmitted) to the sidekick agent -- resolved via
@@ -643,12 +722,12 @@ end
 ---running, otherwise a chooser to start a new one (in this tab) or pick an
 ---existing one, whose result becomes the new default. Nothing is sent if
 ---that chooser is cancelled.
----@param opts? { text?: string, range?: [integer, integer], submit?: boolean, kind?: string, full_path?: boolean }
+---@param opts? { text?: string|fun(agent: table): string?, range?: [integer, integer], submit?: boolean, kind?: string, full_path?: boolean, on_sent?: fun(), on_cancel?: fun() }
 function M.send(opts)
-  opts = opts or {}
+  opts = prepare_send_opts(opts)
   resolve_default_agent(opts.kind, function(agent)
-    send_to_pane(agent, opts)
-  end)
+    deliver(agent, opts)
+  end, opts.on_cancel)
 end
 
 ---Opens the assignment picker (see pick_default_agent() above) for
@@ -673,42 +752,6 @@ function M.send_selection(opts)
   })
 end
 
----True if `agent`'s cwd differs from Neovim's current one (or is unknown),
----meaning a relative path reference could resolve against the wrong project
----once it lands there. ":p" on both sides normalizes trailing slashes so a
----bare string compare doesn't false-negative on that alone. Freshly reads
----vim.fn.getcwd() every call rather than caching it, since a caller can
----:cd mid-session.
----@param agent table
----@return boolean
-local function needs_full_path(agent)
-  if not agent.cwd then
-    return true
-  end
-  return vim.fn.fnamemodify(agent.cwd, ":p") ~= vim.fn.fnamemodify(vim.fn.getcwd(), ":p")
-end
-
----Resolve `opts` against the agent about to receive it: an `opts.text`
----function (`fun(agent): string`, rather than a plain string) is called with
----it, for a caller that builds agent-specific content (e.g. prompt()'s
----relative-vs-full-path choice) without knowing the target ahead of
----send_to_agent()'s picker, which only resolves it asynchronously. Absent
----that, an unset `opts.full_path` defaults per-agent via needs_full_path()
----rather than unconditionally true, so a reference-based send (opts.text
----nil) stays relative when the target already shares our cwd.
----@param opts table
----@param agent table
----@return table
-local function resolve_send_opts(opts, agent)
-  if type(opts.text) == "function" then
-    return vim.tbl_extend("force", opts, { text = opts.text(agent) })
-  end
-  if opts.text == nil and opts.full_path == nil then
-    return vim.tbl_extend("force", opts, { full_path = needs_full_path(agent) })
-  end
-  return opts
-end
-
 ---Send to any other running herdr agent -- any agent NOT in this Neovim
 ---pane's tab: direct if exactly one candidate exists, otherwise a picker.
 ---`on_sent`/`on_cancel` (both optional) exist for callers like prompt() that
@@ -717,7 +760,7 @@ end
 ---otherwise distinguish "sent" from "cancelled" to react differently.
 ---@param opts? { text?: string|fun(agent: table): string, range?: [integer, integer], submit?: boolean, exclude_self?: boolean, full_path?: boolean, on_sent?: fun(), on_cancel?: fun() }
 function M.send_to_agent(opts)
-  opts = opts or {}
+  opts = prepare_send_opts(opts)
   local exclude_self = opts.exclude_self
   if exclude_self == nil then
     exclude_self = true
@@ -751,10 +794,7 @@ function M.send_to_agent(opts)
   end
 
   if #candidates == 1 then
-    send_to_pane(candidates[1], resolve_send_opts(opts, candidates[1]), own_tab_id)
-    if opts.on_sent then
-      opts.on_sent()
-    end
+    deliver(candidates[1], opts, own_tab_id)
     return
   end
 
@@ -766,10 +806,7 @@ function M.send_to_agent(opts)
     end,
   }, function(choice)
     if choice then
-      send_to_pane(choice, resolve_send_opts(opts, choice), own_tab_id)
-      if opts.on_sent then
-        opts.on_sent()
-      end
+      deliver(choice, opts, own_tab_id)
     elseif opts.on_cancel then
       opts.on_cancel()
     end
@@ -920,6 +957,9 @@ function M.prompt(opts)
   -- only if it's still there unedited, since once the user has changed it
   -- we can no longer be sure it's still a bare reference to substitute.
   local function prompt_text(full)
+    if not vim.api.nvim_buf_is_valid(buf) then
+      return nil
+    end
     local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
     if full and ref and lines[1] == ref then
       lines[1] = ref_full
@@ -927,39 +967,32 @@ function M.prompt(opts)
     return table.concat(lines, "\n")
   end
 
-  local function send()
-    local text = prompt_text(false)
-    close_prompt(win, buf)
-    if vim.trim(text) == "" then
-      return
-    end
-    M.send({ text = text, submit = true, kind = opts.kind })
-  end
-
-  local function send_other()
+  local function send_prompt(to_other)
     if vim.trim(prompt_text(false)) == "" then
       close_prompt(win, buf)
       return
     end
-    -- Left open across send_to_agent()'s picker (candidates > 1) rather than
-    -- closed upfront: on_cancel below reopens it if the user backs out of
-    -- the picker, so an Esc there doesn't throw away what was typed.
-    M.send_to_agent({
+    -- Preserve the editor across selection and failures in either route.
+    local sender = to_other and M.send_to_agent or M.send
+    sender({
       -- Resolved once the target agent is known (send_to_agent() calls this
       -- with it), so the relative-vs-full choice is per-agent even when a
       -- picker is involved.
       text = function(agent)
-        return prompt_text(needs_full_path(agent))
+        local full = opts.full_path
+        if full == nil then full = needs_full_path(agent) end
+        return prompt_text(full)
       end,
       submit = true,
+      kind = opts.kind,
       on_sent = function()
         close_prompt(win, buf)
       end,
       on_cancel = function()
         if vim.api.nvim_win_is_valid(win) then
           vim.api.nvim_set_current_win(win)
+          vim.cmd("startinsert!")
         end
-        vim.cmd("startinsert!")
       end,
     })
   end
@@ -989,8 +1022,8 @@ function M.prompt(opts)
   -- deliberately overrides <Esc>'s usual "leave insert mode" behavior --
   -- here it always closes the float instead, per the "esc to quit" ask.
   local map_opts = { buffer = buf, nowait = true }
-  vim.keymap.set({ "n", "i" }, "<CR>", send, map_opts)
-  vim.keymap.set({ "n", "i" }, "<C-t>", send_other, map_opts)
+  vim.keymap.set({ "n", "i" }, "<CR>", function() send_prompt(false) end, map_opts)
+  vim.keymap.set({ "n", "i" }, "<C-t>", function() send_prompt(true) end, map_opts)
   vim.keymap.set({ "n", "i" }, "<Esc>", cancel, map_opts)
   vim.keymap.set({ "n", "i" }, "<C-CR>", newline, map_opts)
   vim.keymap.set({ "n", "i" }, "<M-CR>", newline, map_opts)
@@ -1016,22 +1049,27 @@ function M.annotation_list()
   Annotate.list()
 end
 
----Batch-send every pending annotation to our agent in this tab, then clear
----them. Always relative paths (the sidekick agent's cwd matches ours, same
----as send()'s own default -- unlike send_annotations_to_agent() below, this
----one isn't cwd-aware since the sidekick agent's cwd is never in question).
----@param opts? { kind?: string, on_sent?: fun() }
+---Batch-send every pending annotation to the default agent, resolving paths
+---for its cwd. Clear only after successful delivery.
+---@param opts? { kind?: string, on_sent?: fun(), on_cancel?: fun() }
 function M.send_annotations(opts)
   opts = opts or {}
   if Annotate.is_empty() then
     vim.notify("herdr-sidekick: no annotations to send", vim.log.levels.WARN)
     return
   end
-  M.send({ text = Annotate.render(false), submit = true, kind = opts.kind })
-  Annotate.clear()
-  if opts.on_sent then
-    opts.on_sent()
-  end
+  M.send({
+    text = function(agent)
+      return Annotate.render(needs_full_path(agent))
+    end,
+    submit = true,
+    kind = opts.kind,
+    on_sent = function()
+      Annotate.clear()
+      if opts.on_sent then opts.on_sent() end
+    end,
+    on_cancel = opts.on_cancel,
+  })
 end
 
 ---Batch-send every pending annotation to a different running herdr agent,
@@ -1063,17 +1101,21 @@ end
 ---Send one specific pending annotation to our agent immediately, then
 ---remove it from the pending list -- annotate()'s own `<C-s>`, for sending
 ---a single comment on the spot rather than adding it to a later batch.
----Always relative paths, same reasoning as send_annotations()'s own.
 ---@param id integer
 ---@param opts? { kind?: string }
 function M.send_annotation(id, opts)
   opts = opts or {}
-  local text = Annotate.render_one(id, false)
-  if not text then
+  if not Annotate.render_one(id, false) then
     return
   end
-  M.send({ text = text, submit = true, kind = opts.kind })
-  Annotate.delete(id)
+  M.send({
+    text = function(agent)
+      return Annotate.render_one(id, needs_full_path(agent))
+    end,
+    submit = true,
+    kind = opts.kind,
+    on_sent = function() Annotate.delete(id) end,
+  })
 end
 
 ---Same, but to a different running herdr agent (annotate()'s `<C-t>`) --

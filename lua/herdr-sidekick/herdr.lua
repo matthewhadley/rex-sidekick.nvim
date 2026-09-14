@@ -9,7 +9,11 @@ local M = {}
 local function run(args)
   local cmd = { "herdr" }
   vim.list_extend(cmd, args)
-  return vim.system(cmd, { text = true }):wait()
+  local ok, process = pcall(vim.system, cmd, { text = true })
+  if not ok then
+    return { code = 1, stdout = "", stderr = tostring(process) }
+  end
+  return process:wait()
 end
 
 ---@param result vim.SystemCompleted
@@ -126,13 +130,15 @@ end
 
 ---@param pane_id string
 ---@param text string
+---@return boolean, string?
 function M.send_text(pane_id, text)
-  run({ "pane", "send-text", pane_id, text })
+  return run_ok({ "pane", "send-text", pane_id, text })
 end
 
 ---@param pane_id string
+---@return boolean, string?
 function M.submit(pane_id)
-  run({ "pane", "send-keys", pane_id, "Enter" })
+  return run_ok({ "pane", "send-keys", pane_id, "Enter" })
 end
 
 return M
