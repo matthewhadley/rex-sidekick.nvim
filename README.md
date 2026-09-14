@@ -1,28 +1,7 @@
 # herdr-sidekick
 
-Link a coding-agent in a [herdr](https://herdr.dev) pane with Neovim. Send
-prompts, file annotations and selection references to the agent.
-
-## Two modes
-
-- **The sidekick agent** -- `send()` and everything built on it
-  (`send_selection()`, `prompt()`, `annotate()`'s own sends, the batch
-  annotation sends) target one specific agent: the assigned default, once one's
-  been assigned. Assignment happens one of two ways:
-  - `assign_default_agent()` (`<leader>ad`) -- explicitly, any time: a picker
-    over every currently running agent (any tab/workspace).
-  - Automatically the first time `send()` runs with nothing assigned yet (or
-    after the assigned one has stopped running -- re-checked fresh before every
-    send, never assumed still there): a chooser to either start a new agent in
-    this tab or pick one of the other currently running ones, whichever becomes
-    the new default. Nothing is sent if that chooser is cancelled.
-  - `start_sidekick_agent_pane()` (`<leader>ac`/`<leader>ax`/`<leader>aa`) --
-    whatever it reveals or starts also becomes the new default, the same as
-    picking it from a chooser. It's the primitive the "start a new one" branch
-    above uses too.
-- **Any other agent** -- `send_to_agent()`/`send_selection_to_agent()` send a
-  reference to a running herdr agent outside this tab. Sends directly if
-  there's exactly one other candidate; otherwise shows a picker.
+Link a coding-agent in a [herdr](https://herdr.dev) pane with Neovim. Send prompts, file
+references and code annotations to agents without leaving your buffer.
 
 ## Requirements
 
@@ -32,23 +11,23 @@ prompts, file annotations and selection references to the agent.
 
 ## Install
 
-Local checkout (no published tag yet):
+With `vim.pack`:
+
+```lua
+vim.pack.add({ "https://github.com/matthewhadley/herdr-sidekick" })
+require("herdr-sidekick").setup({})
+```
+
+Or a local checkout:
 
 ```lua
 vim.opt.rtp:prepend(vim.fn.expand("~/dev/herdr-sidekick"))
 require("herdr-sidekick").setup({})
 ```
 
-Once pushed to GitHub, with `vim.pack`:
-
-```lua
-vim.pack.add({ "https://github.com/<you>/herdr-sidekick" })
-require("herdr-sidekick").setup({})
-```
-
 ## Usage
 
-No default keymaps -- map the functions:
+No default keymaps -- map the functions you want:
 
 ```lua
 vim.keymap.set({ "n", "x" }, "<leader>ac", function()
@@ -88,95 +67,61 @@ vim.keymap.set("n", "<leader>ad", function()
 end, { desc = "herdr-sidekick: assign default sidekick agent" })
 ```
 
-- `start_sidekick_agent_pane({ kind? })` -- reveals the sidekick agent running
-  in this Neovim pane's herdr tab, or starts one. With more than one tool
-  configured and no `kind` given, shows a picker to choose which to start (or
-  reveal, if more than one matching agent is already running). Whatever it
-  reveals or starts becomes the new default agent (see below), same as picking
-  it from a chooser; it's also the primitive the "start a new one" branch of
-  `send()`'s own chooser uses.
-- `assign_default_agent()` -- a picker over every currently running agent (any
-  tab or workspace, skipped when there's only one candidate) to assign as the
-  one `send()` targets from now on. The current default, if it's still running,
-  is marked with a leading `*` in that list.
-- `send({ text?, range?, submit?, kind?, full_path?, on_sent?, on_cancel? })`
-  -- sends text into the target agent's input, unsubmitted by default. With no
-  `text`, sends a reference to the current file, or `path/to/file.lua:12-34` if
-  `range` is given. Paths default to absolute when the target agent's cwd
-  differs from ours or is unknown, and relative otherwise; `full_path`
-  overrides this. Focuses the pane afterward automatically, but only when it's
-  in this Neovim pane's own herdr tab -- not attempted at all otherwise, same
-  for every other function here that ends up sending somewhere. The target is
-  the assigned default agent, re-checked fresh (never assumed still running);
-  with none assigned yet, or once the assigned one has stopped running, shows a
-  chooser to either start a new one in this tab or pick one of the other
-  running agents -- whichever is chosen becomes the new default. Nothing is
-  sent if that chooser is cancelled. `kind` only applies to the "start a new
-  one" branch of that chooser. `on_sent` runs after successful delivery;
-  `on_cancel` runs if selection is cancelled, agent startup fails, or delivery
-  fails.
-- `send_selection({ submit?, kind?, full_path? })` -- reference for the active
-  visual selection, to the sidekick agent.
-- `prompt({ kind?, full_path? })` -- opens a floating multiline input,
-  pre-filled with a reference to the active visual selection if there is one
-  (blank otherwise). `<CR>` sends the buffer's contents to the sidekick agent
-  and submits; `<C-t>` sends it to a different running herdr agent instead.
-  Both send keys swap a still-unedited pre-filled reference for its full-path
-  form when the target agent's cwd differs from ours (unless `full_path`
-  overrides this). Cancelling a picker or a failed send keeps the draft open.
-  `<C-CR>`/`<M-CR>` (Option+Enter) insert a literal newline; `<Esc>` closes
-  without sending.
-- `send_to_agent({ text?, range?, submit?, exclude_self?, full_path?, on_sent?, on_cancel? })`
-  -- same as `send()`, but to a running herdr agent outside this tab: sends
-  directly if there's exactly one other agent, otherwise shows a picker listing
-  each candidate as `kind  name  [workspace:tab]  cwd`. `exclude_self` defaults
-  to `true`. `full_path`, left unset, defaults to full path if the chosen
-  agent's cwd differs from ours, relative if it matches. `on_sent`/ `on_cancel`
-  are optional callbacks for the send outcome.
-- `send_selection_to_agent({ submit?, exclude_self?, full_path? })` --
-  selection version.
+### Two ways to send
 
-Every running-agent picker shows both kind and name. The new-agent kind picker
-shows the configured name; starting the agent appends a pane suffix to make
-that name unique.
+- **Your sidekick agent** -- `start_sidekick_agent_pane()`, `send()`,
+  `send_selection()`, `prompt()` and the annotation sends all talk to one
+  agent: your assigned default. The first time you send anything, or
+  whenever that agent stops running, you'll be asked to start a new one or
+  pick a currently running agent -- that choice becomes the new default.
+  Reassign it any time with `assign_default_agent()` (`<leader>ad`).
+- **Any other agent** -- `send_to_agent()`/`send_selection_to_agent()` hand
+  a reference to a different running herdr agent elsewhere in your herdr
+  session, picking automatically if there's only one candidate.
+
+### Commands
+
+References use a relative path by default, and switch to a full path
+automatically when the target agent isn't running in this same directory.
+
+- `start_sidekick_agent_pane({ kind? })` -- start or reveal your sidekick
+  agent's pane. Asks which tool to start if you've configured more than
+  one.
+- `assign_default_agent()` -- pick which running agent `send()`/`prompt()`/
+  the annotation sends should target from now on.
+- `send({ text?, range?, submit?, kind?, full_path? })` -- send text to the
+  sidekick agent, or a reference to the current file (or `range`) if no
+  `text` is given. Doesn't submit by default -- press Enter in the agent
+  pane yourself, or pass `submit = true`.
+- `send_selection({ submit?, kind?, full_path? })` -- reference for the
+  current visual selection.
+- `prompt({ kind?, full_path? })` -- a floating multiline box to compose a
+  message before sending, pre-filled with a selection reference if you have
+  one selected. `<CR>` sends to the sidekick agent, `<C-t>` to another one,
+  `<C-CR>`/`<M-CR>` insert a newline, `<Esc>` cancels.
+- `send_to_agent({ text?, range?, submit?, full_path? })` /
+  `send_selection_to_agent()` -- same, but to another running agent.
 
 ## Annotations
 
-Build up several short comments as you read through code, then send them all to
-the agent in one batch.
+Leave short comments as you read through code, then send them all to the
+agent in one batch.
 
-- `annotate()` -- opens a small floating comment box for the active visual
-  selection, or the cursor line if there's none. `<CR>` saves it to the pending
-  batch and closes; `<C-s>`/`<C-t>` save it and also send just this one
-  annotation immediately (to the sidekick agent or a different one), removing
-  it from the pending list right after. `<S-CR>`/`<M-CR>` insert a literal
-  newline. `<Esc>` closes without saving. Re-annotating an already-annotated
-  spot (exact same file and range) reopens it pre-filled for editing instead of
-  stacking a duplicate; saving that edit with the box emptied out removes it. A
-  `C>` sign in the gutter marks annotated lines.
-- `annotation_list()` -- only one open at a time (a second call refocuses it).
-  A floating list of every pending annotation, grouped by file and ordered by
-  where it currently sits within that file (not creation order), each shown as
-  its `path:Lstart-Lend` reference followed by its comment text. `j`/`k`/arrow
-  keys move between annotations. Moving the cursor previews the entry in the
-  window behind the list, opening its file if needed and highlighting its
-  range. `d` deletes the one under the cursor; `<CR>` jumps to its location
-  (closing the list, leaving the annotation in place); `<C-s>`/`<C-t>`
-  batch-send everything to the sidekick agent or another one; `q`/`<Esc>`
+- `annotate()` -- opens a small comment box for the current selection or
+  line. `<CR>` saves it to the pending batch; `<C-s>`/`<C-t>` also send just
+  that one comment immediately. A `C>` sign in the gutter marks annotated
+  lines; re-annotating the same spot edits it instead of duplicating it, and
+  saving an empty box removes it.
+- `annotation_list()` (`<leader>al`) -- a floating list of everything
+  pending. Moving through it previews each spot in your buffer; `d` deletes,
+  `<CR>` jumps to it, `<C-s>`/`<C-t>` send the whole batch, `q`/`<Esc>`
   close.
-- `send_annotation(id, { kind? })` / `send_annotation_to_agent(id)` -- send one
-  specific pending annotation immediately and remove it from the pending list.
-- `send_annotations({ kind?, on_sent? })` -- sends every pending annotation to
-  the sidekick agent as one message (same grouping and ordering as
-  `annotation_list()`) and submits immediately, then clears them all.
-- `send_annotations_to_agent({ on_sent?, on_cancel? })` -- same, but to a
-  different running herdr agent (a picker if there's more than one).
+- `send_annotation(id)` / `send_annotation_to_agent(id)` -- send one pending
+  annotation immediately.
+- `send_annotations()` / `send_annotations_to_agent()` -- send and clear
+  everything pending.
 
-Annotations are in-memory only -- they don't persist across a Neovim restart.
-Successful sends remove the sent annotations; cancelling selection or a failed
-send leaves them pending. References use absolute paths when the receiving
-agent's cwd differs from ours. If edits delete an annotated tail of a loaded
-buffer, its range is clamped to the nearest surviving line.
+Annotations live in memory only and don't survive a Neovim restart.
 
 ## Configuration
 
@@ -187,35 +132,26 @@ require("herdr-sidekick").setup({
   tools = {
     -- Keyed by herdr agent `--kind`. `cmd` is extra CLI args for the tool
     -- (or a function returning them), not the binary name.
-    claude = { cmd = {} }, -- name defaults to the key ("claude")
+    claude = { cmd = {} },
   },
   direction = "right", -- pane split direction: "right" | "down"
-  ratio = 0.6,          -- the ORIGINAL pane's share of the split, not the new agent pane's
-  start_retries = 8,    -- `agent start` retries while the pane's shell boots
+  ratio = 0.6, -- share of the split kept by your original (Neovim) pane
+  start_retries = 8, -- `agent start` retries while the new pane's shell boots
   start_retry_ms = 400,
-  submit_delay_ms = 200, -- gap between pasting text and the Enter that submits it
+  submit_delay_ms = 200, -- gap between pasting text and submitting it
   auto_assign_default = false, -- see below
 })
 ```
 
-`auto_assign_default`, once `true`, silently pre-assigns the default agent at
-`setup()` -- no chooser -- in either of two unambiguous cases: exactly one
-agent already running in this Neovim pane's own tab, or failing that, exactly
-one agent running in the *first* other tab of this pane's workspace (lowest
-herdr tab-creation `number` among tabs other than this pane's own -- not tab
-labels, which are arbitrary and freely renamed). Anything ambiguous at either
-step (zero or multiple candidates) is left alone for
-`assign_default_agent()`/the normal first-`send()` chooser instead of guessing
--- handy for a declarative layout (e.g.
+`auto_assign_default`, once `true`, silently picks a default agent at
+`setup()` whenever it's unambiguous: one agent already running in this tab,
+or failing that, one running in the next tab over. Handy for a declarative
+layout (e.g.
 [herdr-plugin-workspace-manager](https://github.com/razajamil/herdr-plugin-workspace-manager))
-that always starts an agent pane alongside Neovim's own.
+that always starts an agent pane alongside Neovim's own. Anything ambiguous
+is left for `assign_default_agent()` or the normal chooser instead.
 
 ## Status
 
-Regression tests run in headless Neovim with mocked herdr responses:
-
-```sh
-NVIM_LOG_FILE=/tmp/herdr-sidekick-test.log nvim --headless -u NONE -i NONE -l tests/regression.lua
-```
-
-Live herdr integration remains unverified.
+Regression tests run in headless Neovim against mocked herdr responses (see
+`tests/regression.lua`).
