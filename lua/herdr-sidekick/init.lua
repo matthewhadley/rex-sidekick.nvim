@@ -40,6 +40,13 @@ local Annotate = require("herdr-sidekick.annotate")
 
 local M = {}
 
+-- Forward-declared: M.setup() below needs to reference it before its actual
+-- definition further down (once default_agent and the agent-listing helpers
+-- it uses are in scope) -- a plain `local` here captures the right upvalue
+-- slot; the real assignment later is a bare `auto_assign_default = ...`,
+-- not `local function`, which would instead shadow this with a new local.
+local auto_assign_default
+
 -- Our floating windows' titles/footers use these dedicated groups instead of
 -- passing a plain string (which defaults to "FloatTitle"/"FloatFooter"):
 -- those are typically bold (often linked to "Title"), and overriding them
@@ -92,6 +99,12 @@ local defaults = {
   -- enough to apply unconditionally rather than needing to know which kind
   -- is on the other end.
   submit_delay_ms = 200,
+  -- Silently pre-assign a default_agent at setup() -- see
+  -- auto_assign_default() below -- instead of leaving it unset until
+  -- <leader>ad or the first send()'s chooser. Off by default: unlike this
+  -- plugin's other options, this one takes an action (herdr CLI calls) at
+  -- startup rather than just being read later, so it's opt-in.
+  auto_assign_default = false,
 }
 
 M.opts = vim.deepcopy(defaults)
@@ -99,6 +112,12 @@ M.opts = vim.deepcopy(defaults)
 ---@param opts? herdr-sidekick.Opts
 function M.setup(opts)
   M.opts = vim.tbl_deep_extend("force", defaults, opts or {})
+  if M.opts.auto_assign_default then
+    -- Deferred rather than run inline here: these are several blocking
+    -- herdr CLI round-trips (vim.system():wait() each), which would
+    -- otherwise add to Neovim's own synchronous startup time.
+    vim.schedule(auto_assign_default)
+  end
 end
 
 ---@return string?
@@ -155,6 +174,173 @@ local function describe_agent(agent, workspaces, tabs)
   local ws = workspaces[agent.workspace_id] or agent.workspace_id or "?"
   local tab = tabs[agent.tab_id] or agent.tab_id or "?"
   return string.format("%-8s [%s:%s]  %s", agent.agent or "?", ws, tab, vim.fn.fnamemodify(agent.cwd or "", ":~"))
+end
+
+-- The explicitly-assigned default sidekick agent (M.assign_default_agent(),
+-- `<leader>ad`), if any -- takes over send()'s resolution entirely once set
+-- (see there), in place of the tab-scoped lookup below. Holds one entry
+-- from `herdr agent list`; re-validated fresh against that list on every
+-- send() rather than trusted as a cache, since the pane it names can close
+-- at any time.
+local default_agent
+
+---Shows a picker over every currently running agent (any tab/workspace --
+---unlike resolve_tab_agent() below, deliberately not scoped to this Neovim
+---pane's own tab, since the whole point is being able to pin one that
+---isn't necessarily here) and assigns the choice as default_agent. Skips
+---the picker when there's only one candidate, same as elsewhere in this
+---plugin. `on_done` fires with the chosen agent, or nil if there was
+---nothing to choose from or the picker was cancelled.
+---@param on_done? fun(agent: table?)
+local function pick_default_agent(on_done)
+  local candidates = Herdr.list_agents()
+  if #candidates == 0 then
+    vim.notify("herdr-sidekick: no agents running to assign as default", vim.log.levels.WARN)
+    if on_done then
+      on_done(nil)
+    end
+    return
+  end
+  if #candidates == 1 then
+    default_agent = candidates[1]
+    vim.notify("herdr-sidekick: default agent set", vim.log.levels.INFO)
+    if on_done then
+      on_done(default_agent)
+    end
+    return
+  end
+  local workspaces, tabs = label_maps()
+  vim.ui.select(candidates, {
+    prompt = "Assign default sidekick agent",
+    format_item = function(agent)
+      local marker = (default_agent and agent.pane_id == default_agent.pane_id) and "* " or "  "
+      return marker .. describe_agent(agent, workspaces, tabs)
+    end,
+  }, function(choice)
+    if choice then
+      default_agent = choice
+    end
+    if on_done then
+      on_done(choice)
+    end
+  end)
+end
+
+---Resolves a usable default agent for send(): default_agent itself if
+---still running (re-checked fresh, never trusted as a cache); otherwise a
+---combined chooser -- start a new one in this tab (adopting it as the new
+---default once ready, via start_sidekick_agent_pane() -- which reveals
+---rather than duplicating if this tab already has one) or pick one of
+---every other currently running agent (any tab/workspace) to become the
+---new default instead. Nothing happens if that chooser is cancelled.
+---`on_agent` fires once a default is resolved, one way or another.
+---@param kind? string only relevant to the "start a new one" branch
+---@param on_agent fun(agent: table)
+local function resolve_default_agent(kind, on_agent)
+  if default_agent then
+    for _, agent in ipairs(Herdr.list_agents()) do
+      if agent.pane_id == default_agent.pane_id then
+        on_agent(agent)
+        return
+      end
+    end
+    default_agent = nil
+  end
+
+  local start_new = {} -- sentinel table, distinct from any real agent entry
+  local items = { start_new }
+  for _, agent in ipairs(Herdr.list_agents()) do
+    table.insert(items, agent)
+  end
+
+  local workspaces, tabs = label_maps()
+  vim.ui.select(items, {
+    prompt = "No default sidekick agent -- start one or pick one",
+    format_item = function(item)
+      if item == start_new then
+        return "+ New agent in this tab"
+      end
+      return describe_agent(item, workspaces, tabs)
+    end,
+  }, function(choice)
+    if not choice then
+      return
+    end
+    if choice ~= start_new then
+      default_agent = choice
+      on_agent(choice)
+      return
+    end
+    M.start_sidekick_agent_pane({
+      kind = kind,
+      -- start_sidekick_agent_pane() itself already sets default_agent to
+      -- the full agent record before this fires -- just read it back.
+      on_ready = function()
+        on_agent(default_agent)
+      end,
+    })
+  end)
+end
+
+---Silently pre-assigns default_agent at setup() (opts.auto_assign_default),
+---without any chooser -- only in unambiguous cases, on the theory that
+---guessing wrong here is worse than just leaving it for <leader>ad or the
+---normal first-send() chooser:
+---1. Exactly one agent already running in this Neovim pane's own tab.
+---2. Failing that, exactly one agent running in the *first* other tab of
+---   this pane's workspace -- "first" meaning lowest `number` (herdr's own
+---   raw per-tab creation-order counter) among tabs other than this pane's
+---   own. Deliberately not `label`: that's an arbitrary, freely-renamed
+---   string (a workspace-manager-style layout might rename every tab to
+---   something semantic), not something to pattern-match against. This
+---   pane's own tab is excluded from the candidates outright rather than
+---   just checked afterward -- mode 1 above already ruled it out, and
+---   `number` alone doesn't reliably avoid landing back on it (confirmed
+---   for real: a Neovim pane's tab can have a *lower* number than another
+---   tab in the same workspace, if it simply happened to be created first).
+---Zero or multiple candidates at either step: left alone.
+auto_assign_default = function()
+  local pane, err = Herdr.current_pane()
+  if not pane or not pane.tab_id then
+    return
+  end
+
+  ---@param tab_id string
+  ---@return table[]
+  local function agents_in_tab(tab_id)
+    local matches = {}
+    for _, agent in ipairs(Herdr.list_agents()) do
+      if agent.tab_id == tab_id then
+        table.insert(matches, agent)
+      end
+    end
+    return matches
+  end
+
+  local same_tab = agents_in_tab(pane.tab_id)
+  if #same_tab == 1 then
+    default_agent = same_tab[1]
+    return
+  end
+  if #same_tab > 1 or not pane.workspace_id then
+    return
+  end
+
+  local first_tab_id, first_number
+  for _, tab in ipairs(Herdr.list_tabs()) do
+    if tab.workspace_id == pane.workspace_id and tab.tab_id ~= pane.tab_id
+        and (not first_number or tab.number < first_number) then
+      first_tab_id, first_number = tab.tab_id, tab.number
+    end
+  end
+  if not first_tab_id then
+    return
+  end
+
+  local first_tab_agents = agents_in_tab(first_tab_id)
+  if #first_tab_agents == 1 then
+    default_agent = first_tab_agents[1]
+  end
 end
 
 ---Resolve "our" agent(s): whichever agent(s) are running in the same herdr
@@ -283,11 +469,28 @@ end
 ---Reveal the sidekick agent for this tab, or start one. `on_ready` fires
 ---either way -- immediately if one's already running, or once a freshly
 ---started one is confirmed up (including through the kind picker, which is
----async).
+---async). Either way, that agent also becomes the new default_agent: an
+---explicit start/reveal here (`<leader>ac`/`<leader>ax`/`<leader>aa`, or
+---resolve_default_agent()'s own "start a new one" branch above) is exactly
+---the same "I want THIS one" signal as picking it from a chooser.
 ---@param opts? { kind?: string, on_ready?: fun(pane_id: string) }
 function M.start_sidekick_agent_pane(opts)
   opts = opts or {}
   local cwd = vim.fn.getcwd()
+  local user_on_ready = opts.on_ready
+
+  ---@param pane_id string
+  local function on_ready(pane_id)
+    for _, agent in ipairs(Herdr.list_agents()) do
+      if agent.pane_id == pane_id then
+        default_agent = agent
+        break
+      end
+    end
+    if user_on_ready then
+      user_on_ready(pane_id)
+    end
+  end
 
   local pane, err = Herdr.current_pane()
   if not pane or not pane.tab_id then
@@ -298,12 +501,10 @@ function M.start_sidekick_agent_pane(opts)
 
   resolve_tab_agent(pane.tab_id, opts.kind, function(agent)
     Herdr.focus_agent(agent.pane_id)
-    if opts.on_ready then
-      opts.on_ready(agent.pane_id)
-    end
+    on_ready(agent.pane_id)
   end, function()
     if opts.kind then
-      M.start(cwd, opts.kind, opts.on_ready)
+      M.start(cwd, opts.kind, on_ready)
       return
     end
 
@@ -312,12 +513,12 @@ function M.start_sidekick_agent_pane(opts)
       return
     end
     if type(kinds) == "string" then
-      M.start(cwd, kinds, opts.on_ready)
+      M.start(cwd, kinds, on_ready)
       return
     end
     vim.ui.select(kinds, { prompt = "Start which agent?" }, function(choice)
       if choice then
-        M.start(cwd, choice, opts.on_ready)
+        M.start(cwd, choice, on_ready)
       end
     end)
   end)
@@ -395,31 +596,25 @@ local function send_to_pane(pane_id, opts)
   end
 end
 
----Send text (unsubmitted) to the sidekick agent in this tab. If none is
----running yet, opens one first -- same picker as start_sidekick_agent_pane() when
----more than one tool is configured and no `kind` is given -- then sends
----once it's ready.
+---Send text (unsubmitted) to the sidekick agent -- resolved via
+---resolve_default_agent() above: the assigned default if it's still
+---running, otherwise a chooser to start a new one (in this tab) or pick an
+---existing one, whose result becomes the new default. Nothing is sent if
+---that chooser is cancelled.
 ---@param opts? { text?: string, range?: [integer, integer], submit?: boolean, focus?: boolean, kind?: string, full_path?: boolean }
 function M.send(opts)
   opts = opts or {}
-
-  local pane, err = Herdr.current_pane()
-  if not pane or not pane.tab_id then
-    vim.notify("herdr-sidekick: couldn't resolve current pane: " .. (err or "no tab_id in response"),
-      vim.log.levels.ERROR)
-    return
-  end
-
-  resolve_tab_agent(pane.tab_id, opts.kind, function(agent)
+  resolve_default_agent(opts.kind, function(agent)
     send_to_pane(agent.pane_id, opts)
-  end, function()
-    M.start_sidekick_agent_pane({
-      kind = opts.kind,
-      on_ready = function(pane_id)
-        send_to_pane(pane_id, opts)
-      end,
-    })
   end)
+end
+
+---Opens the assignment picker (see pick_default_agent() above) for
+---`<leader>ad`: choose which running agent (any tab/workspace) send()/
+---prompt()/annotate() and everything built on them should target by
+---default from now on, until it stops running or this is called again.
+function M.assign_default_agent()
+  pick_default_agent()
 end
 
 ---Send a reference for the active visual selection to our agent, opening

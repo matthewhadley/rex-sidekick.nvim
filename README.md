@@ -5,11 +5,22 @@ Neovim, with ability to send file/selection references and annotaions.
 
 ## Two modes
 
-- **The sidekick agent** -- `start_sidekick_agent_pane()` opens (or
-  reveals) an agent pane in the same herdr tab as this Neovim pane,
-  starting one if none is running. `send()`/`send_selection()` send a
-  file/selection reference to it, unsubmitted. If more than one matching
-  agent is already running in the tab, shows a picker instead.
+- **The sidekick agent** -- `send()` and everything built on it
+  (`send_selection()`, `prompt()`, `annotate()`'s own sends, the batch
+  annotation sends) target one specific agent: the assigned default, once
+  one's been assigned. Assignment happens one of two ways:
+  - `assign_default_agent()` (`<leader>ad`) -- explicitly, any time: a
+    picker over every currently running agent (any tab/workspace).
+  - Automatically the first time `send()` runs with nothing assigned yet
+    (or after the assigned one has stopped running -- re-checked fresh
+    before every send, never assumed still there): a chooser to either
+    start a new agent in this tab or pick one of the other currently
+    running ones, whichever becomes the new default. Nothing is sent if
+    that chooser is cancelled.
+  - `start_sidekick_agent_pane()` (`<leader>ac`/`<leader>ax`/`<leader>aa`)
+    -- whatever it reveals or starts also becomes the new default, the same
+    as picking it from a chooser. It's the primitive the "start a new one"
+    branch above uses too.
 - **Any other agent** -- `send_to_agent()`/`send_selection_to_agent()` send
   a reference to a running herdr agent outside this tab. Sends directly if
   there's exactly one other candidate; otherwise shows a picker.
@@ -72,18 +83,34 @@ end, { desc = "herdr-sidekick: annotate selection/line" })
 vim.keymap.set("n", "<leader>al", function()
   require("herdr-sidekick").annotation_list()
 end, { desc = "herdr-sidekick: list annotations" })
+
+vim.keymap.set("n", "<leader>ad", function()
+  require("herdr-sidekick").assign_default_agent()
+end, { desc = "herdr-sidekick: assign default sidekick agent" })
 ```
 
 - `start_sidekick_agent_pane({ kind? })` -- reveals the sidekick agent
   running in this Neovim pane's herdr tab, or starts one. With more than
   one tool configured and no `kind` given, shows a picker to choose which
   to start (or reveal, if more than one matching agent is already running).
+  Whatever it reveals or starts becomes the new default agent (see below),
+  same as picking it from a chooser; it's also the primitive the "start a
+  new one" branch of `send()`'s own chooser uses.
+- `assign_default_agent()` -- a picker over every currently running agent
+  (any tab or workspace, skipped when there's only one candidate) to assign
+  as the one `send()` targets from now on. The current default, if it's
+  still running, is marked with a leading `*` in that list.
 - `send({ text?, range?, submit?, focus?, kind?, full_path? })` -- sends
-  text into the agent's input, unsubmitted by default. With no `text`,
-  sends a reference to the current file (`path/to/file.lua`, cwd-relative
-  unless `full_path` is set), or `path/to/file.lua:12-34` if `range` is
-  given. `focus` jumps to the pane afterward. Starts the agent first if
-  none is running yet.
+  text into the target agent's input, unsubmitted by default. With no
+  `text`, sends a reference to the current file (`path/to/file.lua`,
+  cwd-relative unless `full_path` is set), or `path/to/file.lua:12-34` if
+  `range` is given. `focus` jumps to the pane afterward. The target is the
+  assigned default agent, re-checked fresh (never assumed still running);
+  with none assigned yet, or once the assigned one has stopped running,
+  shows a chooser to either start a new one in this tab or pick one of the
+  other running agents -- whichever is chosen becomes the new default.
+  Nothing is sent if that chooser is cancelled. `kind` only applies to the
+  "start a new one" branch of that chooser.
 - `send_selection({ submit?, focus?, kind?, full_path? })` -- reference for
   the active visual selection, to the sidekick agent.
 - `prompt({ kind?, full_path? })` -- opens a floating multiline input,
@@ -156,8 +183,21 @@ require("herdr-sidekick").setup({
   start_retries = 8,    -- `agent start` retries while the pane's shell boots
   start_retry_ms = 400,
   submit_delay_ms = 200, -- gap between pasting text and the Enter that submits it
+  auto_assign_default = false, -- see below
 })
 ```
+
+`auto_assign_default`, once `true`, silently pre-assigns the default agent at
+`setup()` -- no chooser -- in either of two unambiguous cases: exactly one
+agent already running in this Neovim pane's own tab, or failing that, exactly
+one agent running in the *first* other tab of this pane's workspace (lowest
+herdr tab-creation `number` among tabs other than this pane's own -- not tab
+labels, which are arbitrary and freely renamed). Anything ambiguous at either
+step (zero or multiple candidates) is left alone for
+`assign_default_agent()`/the normal first-`send()` chooser instead of
+guessing -- handy for a declarative layout (e.g.
+[herdr-plugin-workspace-manager](https://github.com/razajamil/herdr-plugin-workspace-manager))
+that always starts an agent pane alongside Neovim's own.
 
 ## Status
 
