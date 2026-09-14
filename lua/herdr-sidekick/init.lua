@@ -177,7 +177,7 @@ end
 local function describe_agent(agent, workspaces, tabs)
   local ws = workspaces[agent.workspace_id] or agent.workspace_id or "?"
   local tab = tabs[agent.tab_id] or agent.tab_id or "?"
-  return string.format("%-8s %s  [%s:%s]  %s", agent.agent or "?", agent.name or "?",
+  return string.format("%-8s %s  [%s:%s]  %s", agent.agent or "?", agent.name or "",
     ws, tab, vim.fn.fnamemodify(agent.cwd or "", ":~"))
 end
 
