@@ -90,8 +90,10 @@ A reference names the lines you selected -- `src/init.lua:15-18` -- and
 narrows to `src/init.lua:15:11-18:4` when a charwise (`v`) selection covered
 only part of a line, so selecting a word references the word rather than
 everything around it. Columns are 1-indexed and inclusive at both ends. A
-linewise (`V`) selection, a charwise one that runs its lines end to end, and
-a bare cursor position all stay in the plain line form.
+linewise (`V`) selection, a charwise one that runs several lines end to end,
+and a bare cursor position all stay in the plain line form; a single line
+covered end to end still reports its columns, since a mouse drag cannot say
+whether you meant the whole line.
 
 - `start_sidekick_agent_pane({ kind? })` -- start or reveal your sidekick
   agent's pane. Asks which tool to start if you've configured more than

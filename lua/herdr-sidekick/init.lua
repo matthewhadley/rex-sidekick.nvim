@@ -659,11 +659,20 @@ end
 ---Columns come back too, for a charwise (`v`) or blockwise (`<C-v>`)
 ---selection that covers part of a line -- so annotating the word under the
 ---cursor references the word, not its whole line. Left off for a linewise
----(`V`) selection, and for a charwise one that happens to span its lines
+---(`V`) selection, and for a *multi-line* charwise one that spans its lines
 ---end to end: the range really is whole lines there, and `path:15-18` says
 ---so more plainly than spelling out columns that add nothing. A blockwise
 ---selection is reported as the bounding span of its rectangle, since a
 ---range is a single start-to-end run rather than a shape.
+---
+---A single line covered end to end keeps its columns, though it too is a
+---whole line: with the mouse there is no way to tell that selection from a
+---partial one, since a press anywhere right of the last character clamps to
+---it -- dragging from the middle of a short line (`# herdr-sidekick`, and
+---the middle of an 80-column *window* is well past its 16th column) back to
+---the start reported a bare `path:1-1` for a selection that had been drawn
+---over columns. `V` still gets the plain form, which is the deliberate way
+---to ask for it.
 ---@return herdr-sidekick.Range?
 local function selection_range()
   local mode = vim.fn.mode()
@@ -692,10 +701,19 @@ local function selection_range()
   end
   local eol, ec = exclusive_end_col(e, end_col)
   local sc = math.max(0, start_col - 1)
-  if sc == 0 and ec >= eol then
+  -- Whole lines, with nothing a column pair would add: several lines run
+  -- start to end, or one line's span covering no text at all -- a selection
+  -- on an empty line, where columns would render as the backwards-reading
+  -- `path:1:1-1:0`.
+  if (s < e and sc == 0 and ec >= eol) or (s == e and ec <= sc) then
     return range
   end
-  range.start_col, range.end_col = sc, math.max(sc, ec)
+  -- Never `math.max(sc, ec)`: the two are columns on *different* lines once
+  -- the range spans more than one, so clamping the end up to the start
+  -- reported a span the selection never covered -- marks 1:10-2:2 came out as
+  -- `path:1:10-2:9`, nine characters of the last line instead of two. On a
+  -- single line the early return above has already rejected `ec <= sc`.
+  range.start_col, range.end_col = sc, ec
   return range
 end
 

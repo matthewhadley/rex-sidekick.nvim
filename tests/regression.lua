@@ -301,7 +301,7 @@ test('selection references carry the exact selected columns', function()
   eq(ref('3gg0lvll'), full .. ':3:2-3:4\n')
   eq(ref('gg0lvjl'), full .. ':1:2-2:3\n')
   -- Linewise says nothing about columns, and neither does a charwise
-  -- selection that happens to cover its lines end to end.
+  -- selection that happens to cover several lines end to end.
   eq(ref('ggVj'), full .. ':1-2\n')
   eq(ref('gg0vj$'), full .. ':1-2\n')
   -- Under 'selection' = "exclusive" the end mark already sits one past the
@@ -311,6 +311,43 @@ test('selection references carry the exact selected columns', function()
   local exclusive = ref('3gg0lvlll')
   vim.o.selection = 'inclusive'
   eq(exclusive, full .. ':3:2-3:4\n')
+end)
+
+test('a single line covered end to end still reports its columns', function()
+  M.assign_default_agent()
+  local full = vim.api.nvim_buf_get_name(source)
+  local function ref(keys)
+    vim.api.nvim_set_current_buf(source)
+    vim.cmd('normal! ' .. keys)
+    M.send_selection()
+    return calls[#calls][5]
+  end
+  -- A mouse press anywhere right of a short line's last character clamps to
+  -- it, so a drag back to column 1 is indistinguishable from a deliberate
+  -- whole-line selection: reporting the columns is what keeps a selection
+  -- that was drawn over them visible. `V` is the deliberate way to ask for
+  -- the plain form, and still gets it.
+  eq(ref('gg0v$'), full .. ':1:1-1:3\n')
+  eq(ref('ggV'), full .. ':1-1\n')
+  -- An empty line has no columns worth reporting -- the pair would render as
+  -- the backwards-reading 1:1-1:0.
+  vim.api.nvim_buf_set_lines(source, 0, -1, false, {'', 'two'})
+  eq(ref('ggv'), full .. ':1-1\n')
+end)
+
+test('a multi-line selection keeps the end column it actually ended on', function()
+  M.assign_default_agent()
+  local full = vim.api.nvim_buf_get_name(source)
+  vim.api.nvim_buf_set_lines(source, 0, -1, false, {'one two three', 'alpha beta'})
+  vim.api.nvim_set_current_buf(source)
+  -- Dragging down and to the left -- or `v` then `j0` -- ends a range at a
+  -- column before the one it started at, on a different line, so the two are
+  -- not comparable quantities. The selection here is "hree\na"; clamping the
+  -- end up to the start column reported `2:9` instead, nine characters of
+  -- line 2 that were never selected.
+  vim.cmd('normal! gg0' .. string.rep('l', 9) .. 'vj0l')
+  M.send_selection()
+  eq(calls[#calls][5], full .. ':1:10-2:2\n')
 end)
 
 test('column references advance past a whole multibyte character', function()
