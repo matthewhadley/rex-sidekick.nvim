@@ -160,6 +160,22 @@ test('references follow target cwd and respect explicit overrides', function()
   eq(calls[#calls][5], full .. '\n')
 end)
 
+test('explorer buffers reference the node under the cursor', function()
+  M.assign_default_agent()
+  local dir = vim.fn.getcwd() .. '/lua'
+  package.loaded['neo-tree.sources.manager'] = {
+    get_state_for_window = function() return {tree={get_node=function() return {path=dir} end}} end,
+  }
+  local tree = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_name(tree, 'neo-tree filesystem [1]')
+  vim.api.nvim_set_current_buf(tree)
+  vim.bo[tree].filetype = 'neo-tree'
+  -- Range dropped: the visual lines are rows of the tree, not of the node.
+  M.send({range={1,2}})
+  package.loaded['neo-tree.sources.manager'] = nil
+  eq(calls[#calls][5], vim.fn.fnamemodify(dir, ':p') .. '\n')
+end)
+
 test('file reference survives asynchronous window changes', function()
   local full = vim.api.nvim_buf_get_name(source)
   M.send({range={1,2}})

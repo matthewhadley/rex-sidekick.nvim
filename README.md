@@ -83,6 +83,8 @@ end, { desc = "herdr-sidekick: assign default sidekick agent" })
 
 References use a relative path by default, and switch to a full path
 automatically when the target agent isn't running in this same directory.
+In a neo-tree window the reference is the file or directory under the
+cursor, not the tree buffer itself.
 
 - `start_sidekick_agent_pane({ kind? })` -- start or reveal your sidekick
   agent's pane. Asks which tool to start if you've configured more than

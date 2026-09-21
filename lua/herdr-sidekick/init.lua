@@ -557,6 +557,41 @@ function M.start_sidekick_agent_pane(opts)
   end, opts.on_cancel)
 end
 
+---A file explorer's own buffer has no file: its `nvim_buf_get_name` is a
+---synthetic label (neo-tree's is `neo-tree <source> [<winid>]`), which is
+---what a reference from there used to send. What's actually being pointed
+---at is the node under the cursor -- a real file OR directory path -- and
+---only the explorer knows it, so ask it.
+---@return string?
+local function explorer_path()
+  if vim.bo.filetype ~= "neo-tree" then
+    return nil
+  end
+  -- neo-tree keeps its trees in per-source state outside the buffer, keyed
+  -- by tabpage for a sidebar but by window for a "current"-position tree.
+  -- get_state_for_window() is what picks between those (off the buffer's
+  -- own neo_tree_source/neo_tree_position vars) -- calling get_state()
+  -- directly with a winid instead silently CREATES an empty window-state
+  -- for a sidebar tree, whose `tree` is nil, so the node lookup finds
+  -- nothing and the reference falls back to the buffer name. pcall'd as a
+  -- whole: this reaches past neo-tree's documented surface, so a future
+  -- rename should degrade to that same fallback rather than erroring on
+  -- `<leader>as`.
+  local ok, path = pcall(function()
+    local manager = require("neo-tree.sources.manager")
+    local state = manager.get_state_for_window()
+    local node = state and state.tree and state.tree:get_node()
+    -- `path` isn't set on every node type; the id is the absolute path for
+    -- the file-backed sources. Neither is a path at all for a message node
+    -- ("(empty folder)"), hence the stat below rather than trusting it.
+    return node and (node.path or node:get_id())
+  end)
+  if not ok or type(path) ~= "string" or not vim.uv.fs_stat(path) then
+    return nil
+  end
+  return path
+end
+
 ---A bare reference to the current file, or `path:Lstart-Lend` for a range.
 ---Mirrors the {file}/{line} style: the agent reads the file itself rather
 ---than getting the buffer pasted into its input.
@@ -566,9 +601,16 @@ end
 ---resolve against the wrong project.
 ---@return string?
 local function reference(range, full)
-  local path = vim.api.nvim_buf_get_name(0)
-  if path == "" then
-    return nil
+  local path = explorer_path()
+  if path then
+    -- A range here would be rows of the tree, not lines of the thing the
+    -- cursor is on -- the file may not even be open.
+    range = nil
+  else
+    path = vim.api.nvim_buf_get_name(0)
+    if path == "" then
+      return nil
+    end
   end
   local rel = vim.fn.fnamemodify(path, full and ":p" or ":.")
   if range then
