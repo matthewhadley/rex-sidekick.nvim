@@ -592,10 +592,12 @@ local function explorer_path()
   return path
 end
 
----A bare reference to the current file, or `path:Lstart-Lend` for a range.
----Mirrors the {file}/{line} style: the agent reads the file itself rather
----than getting the buffer pasted into its input.
----@param range? [integer, integer]
+---A bare reference to the current file, or `path:Lstart-Lend` for a range --
+---`path:Lstart:Cstart-Lend:Cend` when the range carries columns (a charwise
+---selection of part of a line). Mirrors the {file}/{line} style: the agent
+---reads the file itself rather than getting the buffer pasted into its
+---input.
+---@param range? herdr-sidekick.Range
 ---@param full? boolean absolute path instead of cwd-relative -- needed when
 ---the receiving agent isn't running in this cwd, since a relative path would
 ---resolve against the wrong project.
@@ -614,9 +616,36 @@ local function reference(range, full)
   end
   local rel = vim.fn.fnamemodify(path, full and ":p" or ":.")
   if range then
-    return string.format("%s:%d-%d", rel, range[1], range[2])
+    return rel .. ":" .. Annotate.format_range(range)
   end
   return rel
+end
+
+---Byte offsets bounding the visual selection on its last line, as a
+---0-indexed exclusive end column -- the counterpart to `'<`'s own column,
+---which needs no such conversion (col() is 1-indexed inclusive, so minus one
+---is already the 0-indexed inclusive start).
+---
+---Three corrections the raw mark doesn't give us. `'>` points at the *first*
+---byte of the last selected character under the default 'selection' of
+---"inclusive", so the exclusive end is the start of the character after it
+---(byteidx/charidx rather than +1: a multibyte character would otherwise cut
+---mid-codepoint). Under 'selection' = "exclusive" the mark is already one
+---past, so it only needs the 1-to-0-indexing shift. And a selection extended
+---with `$` leaves MAXCOL there, well past the line.
+---@param lnum integer
+---@param col integer 1-indexed byte column, as from col()
+---@return integer, integer end-of-line byte length, and the exclusive end
+local function exclusive_end_col(lnum, col)
+  local line = vim.api.nvim_buf_get_lines(0, lnum - 1, lnum, false)[1] or ""
+  if vim.o.selection == "exclusive" then
+    return #line, math.max(0, math.min(col - 1, #line))
+  end
+  if col > #line then
+    return #line, #line
+  end
+  local after = vim.fn.byteidx(line, vim.fn.charidx(line, col - 1) + 1)
+  return #line, after < 0 and #line or after
 end
 
 ---Visual selection range from the '<,'> marks, but only when currently
@@ -626,7 +655,16 @@ end
 ---send_selection()'s visual-only mapping -- can be invoked from normal
 ---mode). Exits visual mode first so the marks are set (they otherwise only
 ---update on leaving visual mode).
----@return [integer, integer]?
+---
+---Columns come back too, for a charwise (`v`) or blockwise (`<C-v>`)
+---selection that covers part of a line -- so annotating the word under the
+---cursor references the word, not its whole line. Left off for a linewise
+---(`V`) selection, and for a charwise one that happens to span its lines
+---end to end: the range really is whole lines there, and `path:15-18` says
+---so more plainly than spelling out columns that add nothing. A blockwise
+---selection is reported as the bounding span of its rectangle, since a
+---range is a single start-to-end run rather than a shape.
+---@return herdr-sidekick.Range?
 local function selection_range()
   local mode = vim.fn.mode()
   if mode ~= "v" and mode ~= "V" and mode ~= "\22" then
@@ -637,10 +675,28 @@ local function selection_range()
   if s == 0 or e == 0 then
     return nil
   end
+  local start_col, end_col = vim.fn.col("'<"), vim.fn.col("'>")
   if s > e then
     s, e = e, s
+    start_col, end_col = end_col, start_col
   end
-  return { s, e }
+  local range = { s, e }
+  if mode == "V" then
+    return range
+  end
+  -- Drawn right-to-left, a block's corners arrive with the higher column
+  -- first; a charwise selection's can't, its marks being ordered by
+  -- position rather than by corner.
+  if mode == "\22" and start_col > end_col then
+    start_col, end_col = end_col, start_col
+  end
+  local eol, ec = exclusive_end_col(e, end_col)
+  local sc = math.max(0, start_col - 1)
+  if sc == 0 and ec >= eol then
+    return range
+  end
+  range.start_col, range.end_col = sc, math.max(sc, ec)
+  return range
 end
 
 ---True if `agent`'s cwd differs from Neovim's current one (or is unknown),
@@ -702,7 +758,7 @@ end
 ---the full agent record (not just a pane_id) since that decision needs its
 ---`tab_id`.
 ---@param agent table full agent record, as from `herdr agent list`
----@param opts? { text?: string, range?: [integer, integer], submit?: boolean, full_path?: boolean }
+---@param opts? { text?: string, range?: herdr-sidekick.Range, submit?: boolean, full_path?: boolean }
 ---@param own_tab_id? string this Neovim pane's own tab_id, when a caller
 ---(send_to_agent()) has already resolved it -- e.g. to filter candidates --
 ---so it's reused here instead of a second `herdr pane current` round-trip
@@ -764,7 +820,7 @@ end
 ---running, otherwise a chooser to start a new one (in this tab) or pick an
 ---existing one, whose result becomes the new default. Nothing is sent if
 ---that chooser is cancelled.
----@param opts? { text?: string|fun(agent: table): string?, range?: [integer, integer], submit?: boolean, kind?: string, full_path?: boolean, on_sent?: fun(), on_cancel?: fun() }
+---@param opts? { text?: string|fun(agent: table): string?, range?: herdr-sidekick.Range, submit?: boolean, kind?: string, full_path?: boolean, on_sent?: fun(), on_cancel?: fun() }
 function M.send(opts)
   opts = prepare_send_opts(opts)
   resolve_default_agent(opts.kind, function(agent)
@@ -800,7 +856,7 @@ end
 ---need to tell a completed send apart from a cancelled picker -- the picker
 ---is async, so a caller that closes its own UI before calling this can't
 ---otherwise distinguish "sent" from "cancelled" to react differently.
----@param opts? { text?: string|fun(agent: table): string, range?: [integer, integer], submit?: boolean, exclude_self?: boolean, full_path?: boolean, on_sent?: fun(), on_cancel?: fun() }
+---@param opts? { text?: string|fun(agent: table): string, range?: herdr-sidekick.Range, submit?: boolean, exclude_self?: boolean, full_path?: boolean, on_sent?: fun(), on_cancel?: fun() }
 function M.send_to_agent(opts)
   opts = prepare_send_opts(opts)
   local exclude_self = opts.exclude_self
@@ -1076,7 +1132,9 @@ end
 
 ---Add or edit an annotation for the active visual selection, or the cursor
 ---line if there is none -- same selection-or-line rule as prompt()'s
----reference prefill, via the same selection_range().
+---reference prefill, via the same selection_range(), so a charwise
+---selection annotates exactly the columns it covered while a bare cursor
+---annotates the whole line it sits on.
 function M.annotate()
   local range = selection_range()
   if not range then

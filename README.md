@@ -86,6 +86,13 @@ automatically when the target agent isn't running in this same directory.
 In a neo-tree window the reference is the file or directory under the
 cursor, not the tree buffer itself.
 
+A reference names the lines you selected -- `src/init.lua:15-18` -- and
+narrows to `src/init.lua:15:11-18:4` when a charwise (`v`) selection covered
+only part of a line, so selecting a word references the word rather than
+everything around it. Columns are 1-indexed and inclusive at both ends. A
+linewise (`V`) selection, a charwise one that runs its lines end to end, and
+a bare cursor position all stay in the plain line form.
+
 - `start_sidekick_agent_pane({ kind? })` -- start or reveal your sidekick
   agent's pane. Asks which tool to start if you've configured more than
   one.
@@ -113,11 +120,12 @@ agent in one batch.
   line. `<CR>` saves it to the pending batch; `<C-s>`/`<C-t>` also send just
   that one comment immediately. A `C>` sign in the gutter marks annotated
   lines; re-annotating the same spot edits it instead of duplicating it, and
-  saving an empty box removes it.
+  saving an empty box removes it. Two different runs of the same line count
+  as different spots, so a line can carry more than one comment.
 - `annotation_list()` (`<leader>al`) -- a floating list of everything
-  pending. Moving through it previews each spot in your buffer; `d` deletes,
-  `<CR>` jumps to it, `<C-s>`/`<C-t>` send the whole batch, `q`/`<Esc>`
-  close.
+  pending. Moving through it previews each spot in your buffer, highlighting
+  exactly what the comment covers; `d` deletes, `<CR>` jumps to it,
+  `<C-s>`/`<C-t>` send the whole batch, `q`/`<Esc>` close.
 - `send_annotation(id)` / `send_annotation_to_agent(id)` -- send one pending
   annotation immediately.
 - `send_annotations()` / `send_annotations_to_agent()` -- send and clear

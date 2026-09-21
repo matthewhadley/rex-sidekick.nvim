@@ -27,14 +27,44 @@ local ns = vim.api.nvim_create_namespace("herdr_sidekick_annotate")
 local preview_ns = vim.api.nvim_create_namespace("herdr_sidekick_annotate_preview")
 vim.api.nvim_set_hl(0, "HerdrSidekickAnnotatePreview", { link = "Visual", default = true })
 
--- list()'s dimmed `path:Lstart-Lend` reference text, in its own namespace so
--- refresh() can clear and reapply it independently of anything else in that
--- buffer. Linked to "Comment" (a muted/darker color in effectively every
--- colorscheme) rather than a copied+edited table: nothing here needs to
--- strip an attribute, just follow the theme, same reasoning as the preview
--- highlight above.
+-- list()'s dimmed reference text (`path:` plus format_range()'s suffix), in
+-- its own namespace so refresh() can clear and reapply it independently of
+-- anything else in that buffer. Linked to "Comment" (a muted/darker color in
+-- effectively every colorscheme) rather than a copied+edited table: nothing
+-- here needs to strip an attribute, just follow the theme, same reasoning as
+-- the preview highlight above.
 local list_ref_ns = vim.api.nvim_create_namespace("herdr_sidekick_annotate_list_ref")
 vim.api.nvim_set_hl(0, "HerdrSidekickAnnotateRef", { link = "Comment", default = true })
+
+---A line range, optionally narrowed to exact columns. Without them it
+---covers whole lines, which is what a linewise selection or a bare cursor
+---position gives; with them it is the precise run a charwise selection
+---actually covered. Columns are 0-indexed byte offsets, `start_col`
+---inclusive and `end_col` exclusive -- extmark conventions, since that is
+---what every consumer here ultimately hands them to. They are always set or
+---unset together.
+---@class herdr-sidekick.Range
+---@field [1] integer 1-indexed start line
+---@field [2] integer 1-indexed end line
+---@field start_col? integer
+---@field end_col? integer
+
+---The `:15-18` / `:15:11-18:4` suffix for a reference, appended to a path by
+---format_one() and the list view below, and by init.lua's own reference().
+---Lives here (rather than in init.lua, which can't be required from this
+---file's top level) so the three of them share one definition of the
+---format. Columns are rendered 1-indexed and inclusive on both ends -- how
+---an editor reports a column, and how `col()` would have reported the ones
+---this range was built from -- rather than in the 0-indexed half-open form
+---they're stored in.
+---@param range herdr-sidekick.Range
+---@return string
+function M.format_range(range)
+  if range.start_col and range.end_col then
+    return string.format("%d:%d-%d:%d", range[1], range.start_col + 1, range[2], range.end_col)
+  end
+  return string.format("%d-%d", range[1], range[2])
+end
 
 ---@class herdr-sidekick.Annotation
 ---@field id integer
@@ -43,6 +73,8 @@ vim.api.nvim_set_hl(0, "HerdrSidekickAnnotateRef", { link = "Comment", default =
 ---@field extmark_id integer
 ---@field start_line integer 1-indexed; kept live via the extmark while the buffer stays loaded
 ---@field end_line integer
+---@field start_col integer? 0-indexed byte offset; nil for a whole-line annotation
+---@field end_col integer? 0-indexed, exclusive
 ---@field text string
 
 ---@type herdr-sidekick.Annotation[]
@@ -71,31 +103,57 @@ function M.is_empty()
   return #annotations == 0
 end
 
----An annotation's current [start, end] line range, following its extmark
----while the buffer is loaded (so edits above it keep the numbers correct);
----falls back to the range captured at its last edit once the buffer's gone.
+---An annotation's current range, following its extmark while the buffer is
+---loaded (so edits above it keep the numbers correct); falls back to the
+---range captured at its last edit once the buffer's gone.
 ---@param a herdr-sidekick.Annotation
 ---@param target_bufnr? integer reopened buffer to use for bounds checking
----@return integer, integer
+---@return herdr-sidekick.Range
 local function current_range(a, target_bufnr)
   local start_line, end_line = a.start_line, a.end_line
+  local start_col, end_col = a.start_col, a.end_col
   if vim.api.nvim_buf_is_loaded(a.bufnr) then
     local ok, mark = pcall(vim.api.nvim_buf_get_extmark_by_id, a.bufnr, ns, a.extmark_id, { details = true })
     if ok and mark and mark[1] then
       local end_row = (mark[3] and mark[3].end_row) or mark[1]
       start_line, end_line = mark[1] + 1, end_row + 1
+      -- Only for an annotation that had columns to begin with: a whole-line
+      -- one's extmark sits at column 0 of each end and means "these lines",
+      -- not "this zero-width run at the start of them".
+      if start_col then
+        start_col = mark[2]
+        end_col = (mark[3] and mark[3].end_col) or mark[2]
+      end
     end
   end
   -- Deleting the annotated tail can leave an extmark just past EOF. Keep
   -- the comment attached to the nearest surviving line, including in an
   -- emptied buffer. The extmark itself stays intact so undo restores it.
   local bufnr = target_bufnr or a.bufnr
-  if vim.api.nvim_buf_is_loaded(bufnr) then
+  local loaded = vim.api.nvim_buf_is_loaded(bufnr)
+  local range = { start_line, end_line }
+  if loaded then
     local last = vim.api.nvim_buf_line_count(bufnr)
-    start_line = math.max(1, math.min(start_line, last))
-    end_line = math.max(start_line, math.min(end_line, last))
+    range[1] = math.max(1, math.min(start_line, last))
+    range[2] = math.max(range[1], math.min(end_line, last))
   end
-  return start_line, end_line
+  if start_col and loaded then
+    -- The same clamp one dimension down, for the same reason: the annotated
+    -- text itself can be shortened or deleted from under the extmark. A span
+    -- left covering nothing at all degrades to the whole line rather than
+    -- rendering as an empty (or backwards) run.
+    local function length(lnum)
+      return #(vim.api.nvim_buf_get_lines(bufnr, lnum - 1, lnum, false)[1] or "")
+    end
+    local sc = math.max(0, math.min(start_col, length(range[1])))
+    local ec = math.max(0, math.min(end_col, length(range[2])))
+    if range[1] ~= range[2] or ec > sc then
+      range.start_col, range.end_col = sc, ec
+    end
+  elseif start_col then
+    range.start_col, range.end_col = start_col, end_col
+  end
+  return range
 end
 
 ---Every pending annotation, grouped by file (alphabetically) and ordered by
@@ -114,9 +172,16 @@ local function sorted_annotations()
     if a.file ~= b.file then
       return a.file < b.file
     end
-    local sa = current_range(a)
-    local sb = current_range(b)
-    return sa < sb
+    local ra = current_range(a)
+    local rb = current_range(b)
+    if ra[1] ~= rb[1] then
+      return ra[1] < rb[1]
+    end
+    -- Two annotations can now share a line, covering different columns of
+    -- it, so the start line alone no longer orders them. A whole-line one
+    -- sorts first: it starts at column 0, which is where a missing
+    -- start_col effectively is.
+    return (ra.start_col or 0) < (rb.start_col or 0)
   end)
   return sorted
 end
@@ -128,16 +193,21 @@ end
 ---for the common case.
 ---@param a herdr-sidekick.Annotation
 ---@param bufnr integer
----@param range [integer, integer]
+---@param range herdr-sidekick.Range
 ---@param text string
 local function place_extmark(a, bufnr, range, text)
   if a.extmark_id and vim.api.nvim_buf_is_valid(a.bufnr) then
     pcall(vim.api.nvim_buf_del_extmark, a.bufnr, ns, a.extmark_id)
   end
 
-  a.extmark_id = vim.api.nvim_buf_set_extmark(bufnr, ns, range[1] - 1, 0, {
+  -- Column 0 to column 0 for a whole-line range (a single line therefore
+  -- getting a zero-width mark at its start, which is all that's needed to
+  -- track it), or the selection's own byte offsets when it had them -- so
+  -- the mark shifts with edits *within* the line too, not just with lines
+  -- inserted above it.
+  a.extmark_id = vim.api.nvim_buf_set_extmark(bufnr, ns, range[1] - 1, range.start_col or 0, {
     end_row = range[2] - 1,
-    end_col = 0,
+    end_col = range.end_col or 0,
     right_gravity = false,
     end_right_gravity = true,
     -- sign_text/sign_hl_group attached directly to the extmark (rather than
@@ -151,6 +221,7 @@ local function place_extmark(a, bufnr, range, text)
   })
   a.bufnr = bufnr
   a.start_line, a.end_line = range[1], range[2]
+  a.start_col, a.end_col = range.start_col, range.end_col
   a.text = text
 end
 
@@ -189,9 +260,8 @@ end
 ---@param full boolean
 ---@return string
 local function format_one(a, full)
-  local start_line, end_line = current_range(a)
   local shown = vim.fn.fnamemodify(a.file, full and ":p" or ":.")
-  local ref = string.format("%s:%d-%d", shown, start_line, end_line)
+  local ref = shown .. ":" .. M.format_range(current_range(a))
   return ref .. "\n" .. a.text
 end
 
@@ -333,12 +403,13 @@ local function open_dialog(initial_text, callback)
 end
 
 ---Add or edit an annotation for `range` on `bufnr`. Matches against pending
----annotations by file + exact current range: re-annotating an
----already-annotated spot edits it instead of stacking a duplicate. Saving
----with the box left empty removes an existing annotation (a "clear this"
----gesture); a new one just isn't created.
+---annotations by file + exact current range, columns included: re-annotating
+---an already-annotated spot edits it instead of stacking a duplicate, while
+---a different run of the same line is its own annotation. Saving with the
+---box left empty removes an existing annotation (a "clear this" gesture); a
+---new one just isn't created.
 ---@param bufnr integer
----@param range [integer, integer]
+---@param range herdr-sidekick.Range
 function M.add(bufnr, range)
   local path = vim.api.nvim_buf_get_name(bufnr)
   if path == "" then
@@ -349,8 +420,8 @@ function M.add(bufnr, range)
   local existing
   for _, a in ipairs(annotations) do
     if a.file == path then
-      local s, e = current_range(a)
-      if s == range[1] and e == range[2] then
+      local r = current_range(a)
+      if r[1] == range[1] and r[2] == range[2] and r.start_col == range.start_col and r.end_col == range.end_col then
         existing = a
         break
       end
@@ -393,9 +464,10 @@ function M.add(bufnr, range)
 end
 
 ---Floating list of every pending annotation, each shown as its
----`path:Lstart-Lend` reference followed by its comment text in full (as
----written -- not flattened to just the first line), one after another with
----no blank line between them (each entry's own reference line is what
+---`path:Lstart-Lend` (or `path:Lstart:Cstart-Lend:Cend`) reference followed
+---by its comment text in full (as written -- not flattened to just the
+---first line), one after another with no blank line between them (each
+---entry's own reference line is what
 ---marks where it starts). Sized to fit that content, up to a small cap --
 ---long lines wrap rather than being cut off, and the window grows enough to
 ---show one big multi-line annotation properly, but not to fit the entire
@@ -476,7 +548,7 @@ function M.list()
   -- order is unrelated) to find where the annotation under the cursor sits
   -- among record_rows.
   local displayed = {}
-  -- {row (0-indexed), end_col} for each entry's `path:Lstart-Lend` text --
+  -- {row (0-indexed), end_col} for each entry's reference text --
   -- applied via list_ref_ns after the buffer content is set, since
   -- build_lines() only returns plain strings.
   local ref_highlights = {}
@@ -494,9 +566,8 @@ function M.list()
       -- the 0-indexed row the reference line is about to land on, in both
       -- the single- and multi-line cases alike.
       local ref_row = #lines
-      local s, e = current_range(a)
       local rel = vim.fn.fnamemodify(a.file, ":.")
-      local ref = string.format("%s:%d-%d", rel, s, e)
+      local ref = rel .. ":" .. M.format_range(current_range(a))
       local comment_lines = vim.split(a.text, "\n", { plain = true })
       if #comment_lines == 1 then
         table.insert(lines, ref .. "  " .. comment_lines[1])
@@ -608,17 +679,29 @@ function M.list()
     previewed = true
     preview_bufnr = target
 
-    local s, e = current_range(a, target)
-    vim.api.nvim_win_set_cursor(origin_win, { s, 0 })
+    local r = current_range(a, target)
+    vim.api.nvim_win_set_cursor(origin_win, { r[1], r.start_col or 0 })
     vim.api.nvim_win_call(origin_win, function()
       vim.cmd("normal! zz")
     end)
-    vim.api.nvim_buf_set_extmark(target, preview_ns, s - 1, 0, {
-      end_row = e,
-      end_col = 0,
-      hl_group = "HerdrSidekickAnnotatePreview",
-      hl_eol = true,
-    })
+    -- A column-precise annotation highlights exactly the run it covers; a
+    -- whole-line one highlights through the end of its last line, which
+    -- needs both the extra row (end_col 0 of the line *after* it) and
+    -- hl_eol to colour past the last character rather than stopping at it.
+    if r.start_col then
+      vim.api.nvim_buf_set_extmark(target, preview_ns, r[1] - 1, r.start_col, {
+        end_row = r[2] - 1,
+        end_col = r.end_col,
+        hl_group = "HerdrSidekickAnnotatePreview",
+      })
+    else
+      vim.api.nvim_buf_set_extmark(target, preview_ns, r[1] - 1, 0, {
+        end_row = r[2],
+        end_col = 0,
+        hl_group = "HerdrSidekickAnnotatePreview",
+        hl_eol = true,
+      })
+    end
   end
 
   local function close()
@@ -721,8 +804,8 @@ function M.list()
     local target = vim.fn.bufadd(a.file)
     vim.fn.bufload(target)
     vim.api.nvim_win_set_buf(origin_win, target)
-    local s = current_range(a, target)
-    vim.api.nvim_win_set_cursor(origin_win, { s, 0 })
+    local r = current_range(a, target)
+    vim.api.nvim_win_set_cursor(origin_win, { r[1], r.start_col or 0 })
     vim.api.nvim_set_current_win(origin_win)
   end, map_opts)
 

@@ -287,6 +287,88 @@ test('missing text does not report a successful send', function()
   eq(#calls, 0)
 end)
 
+test('selection references carry the exact selected columns', function()
+  M.assign_default_agent()
+  local full = vim.api.nvim_buf_get_name(source)
+  local function ref(keys)
+    vim.api.nvim_set_current_buf(source)
+    vim.cmd('normal! ' .. keys)
+    M.send_selection()
+    return calls[#calls][5]
+  end
+  -- Columns are 1-indexed and inclusive at both ends, unlike the 0-indexed
+  -- half-open pair they are stored as.
+  eq(ref('3gg0lvll'), full .. ':3:2-3:4\n')
+  eq(ref('gg0lvjl'), full .. ':1:2-2:3\n')
+  -- Linewise says nothing about columns, and neither does a charwise
+  -- selection that happens to cover its lines end to end.
+  eq(ref('ggVj'), full .. ':1-2\n')
+  eq(ref('gg0vj$'), full .. ':1-2\n')
+  -- Under 'selection' = "exclusive" the end mark already sits one past the
+  -- last selected character, so the same run must still report the same
+  -- columns. Restored before asserting, since it is a global option.
+  vim.o.selection = 'exclusive'
+  local exclusive = ref('3gg0lvlll')
+  vim.o.selection = 'inclusive'
+  eq(exclusive, full .. ':3:2-3:4\n')
+end)
+
+test('column references advance past a whole multibyte character', function()
+  M.assign_default_agent()
+  local full = vim.api.nvim_buf_get_name(source)
+  -- Byte columns, as col() itself reports them: selecting 'aé' has to end
+  -- after both of é's bytes, not split it down the middle.
+  vim.api.nvim_buf_set_lines(source, 0, -1, false, {'aéb'})
+  vim.api.nvim_set_current_buf(source)
+  vim.cmd('normal! gg0vl')
+  M.send_selection()
+  eq(calls[#calls][5], full .. ':1:1-1:3\n')
+end)
+
+test('column annotations track edits within their line and stay distinct', function()
+  vim.api.nvim_buf_set_lines(source, 0, -1, false, {'alpha beta'})
+  add({1, 1, start_col=6, end_col=10})
+  contains(A.render(false), ':1:7-1:10\n')
+  -- Text inserted before the span moves its columns, not just its line.
+  vim.api.nvim_buf_set_text(source, 0, 0, 0, 0, {'xx '})
+  contains(A.render(false), ':1:10-1:13\n')
+  -- A different run of the same line is its own annotation rather than an
+  -- edit of the first, and sorts by column within the line.
+  add({1, 1, start_col=0, end_col=2})
+  local rendered = A.render(false)
+  contains(rendered, ':1:1-1:2\n')
+  assert(rendered:find(':1:1-1:2', 1, true) < rendered:find(':1:10-1:13', 1, true))
+end)
+
+test('an annotation loses its columns once its text is deleted', function()
+  vim.api.nvim_buf_set_lines(source, 0, -1, false, {'alpha beta'})
+  add({1, 1, start_col=6, end_col=10})
+  vim.api.nvim_buf_set_text(source, 0, 6, 0, 10, {})
+  contains(A.render(false), ':1-1\n')
+end)
+
+test('list preview highlights exactly the annotated columns', function()
+  vim.api.nvim_buf_set_lines(source, 0, -1, false, {'alpha beta'})
+  add({1, 1, start_col=6, end_col=10})
+  A.list()
+  local preview_ns = vim.api.nvim_get_namespaces()['herdr_sidekick_annotate_preview']
+  local marks = vim.api.nvim_buf_get_extmarks(source, preview_ns, 0, -1, {details=true})
+  eq(#marks, 1)
+  eq({marks[1][2], marks[1][3], marks[1][4].end_row, marks[1][4].end_col}, {0, 6, 0, 10})
+  eq(marks[1][4].hl_eol, false)
+  key('q')
+end)
+
+test('whole-line annotations still preview whole lines', function()
+  add({2, 3})
+  A.list()
+  local preview_ns = vim.api.nvim_get_namespaces()['herdr_sidekick_annotate_preview']
+  local marks = vim.api.nvim_buf_get_extmarks(source, preview_ns, 0, -1, {details=true})
+  eq({marks[1][2], marks[1][3], marks[1][4].end_row, marks[1][4].end_col}, {1, 0, 3, 0})
+  eq(marks[1][4].hl_eol, true)
+  key('q')
+end)
+
 vim.system = real_system
 print(string.format('%d regression tests passed', passed))
 vim.cmd('qa!')
