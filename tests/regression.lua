@@ -1,6 +1,8 @@
 -- Run from the repository root:
 -- NVIM_LOG_FILE=/tmp/herdr-sidekick-test.log nvim --headless -u NONE -i NONE -l tests/regression.lua
 vim.opt.rtp:prepend(vim.fn.getcwd())
+-- Keeps show.lua's registry out of the real ~/.local/state.
+vim.env.XDG_STATE_HOME = vim.fn.tempname()
 local real_system = vim.system
 local passed = 0
 local M, A, H, source, agents, calls, pending, notices, fail
@@ -23,7 +25,7 @@ local function reset()
   for _, win in ipairs(vim.api.nvim_list_wins()) do
     if vim.api.nvim_win_get_config(win).relative ~= '' then vim.api.nvim_win_close(win, true) end
   end
-  for _, module in ipairs({'herdr-sidekick', 'herdr-sidekick.annotate', 'herdr-sidekick.herdr'}) do
+  for _, module in ipairs({'herdr-sidekick', 'herdr-sidekick.annotate', 'herdr-sidekick.herdr', 'herdr-sidekick.show'}) do
     package.loaded[module] = nil
   end
   calls, pending, notices, fail = {}, nil, {}, nil
@@ -404,6 +406,55 @@ test('whole-line annotations still preview whole lines', function()
   eq({marks[1][2], marks[1][3], marks[1][4].end_row, marks[1][4].end_col}, {1, 0, 3, 0})
   eq(marks[1][4].hl_eol, true)
   key('q')
+end)
+
+test('show publishes stops, steps through them and clears', function()
+  local S = require('herdr-sidekick.show')
+  local file = vim.api.nvim_buf_get_name(source)
+  local reply = vim.json.decode(S.rpc(vim.json.encode({refs={
+    {file=file, line=2, end_line=3, note="it's \"quoted\""},
+    {file=file, line=99},
+  }})))
+  eq({reply.ok, reply.index, reply.total}, {true, 1, 2})
+  local show_ns = vim.api.nvim_get_namespaces()['herdr_sidekick_show']
+  local marks = vim.api.nvim_buf_get_extmarks(source, show_ns, 0, -1, {details=true})
+  eq(#marks, 3)  -- two tinted lines plus the note
+  eq(vim.api.nvim_win_get_cursor(0), {2, 0})
+  M.show_next()
+  eq(vim.api.nvim_win_get_cursor(0), {4, 0})  -- line 99 clamps to the last line
+  M.show_next()
+  eq(S.status().index, 1)
+  M.show_clear()
+  eq(#vim.api.nvim_buf_get_extmarks(source, show_ns, 0, -1, {}), 0)
+  eq(vim.json.decode(S.rpc('{"action":"nope"}')).ok, false)
+  eq(vim.json.decode(S.rpc('[{"line":1}]')).ok, false)
+  S.clear()
+end)
+
+test('assigning a default registers this Neovim for the show script', function()
+  local S = require('herdr-sidekick.show')
+  M.assign_default_agent()  -- one candidate, so no picker
+  eq(vim.fn.readfile(S.registry_file('agent1')), {vim.v.servername})
+  M.send_show_instructions()
+  local sent = vim.tbl_filter(function(cmd) return cmd[3] == 'send-text' end, calls)
+  contains(sent[#sent][5], 'For the rest of this session: ')
+  contains(sent[#sent][5], 'bin/herdr-sidekick-show')
+  assert(not sent[#sent][5]:find(vim.v.servername, 1, true), 'socket leaked into the instructions')
+end)
+
+test('registering prunes entries whose Neovim is gone', function()
+  local S = require('herdr-sidekick.show')
+  local dir = vim.fs.dirname(S.registry_file('x'))
+  vim.fn.mkdir(dir, 'p')
+  local live = vim.fn.tempname()
+  local server = vim.fn.serverstart(live)
+  vim.fn.writefile({live}, S.registry_file('live'))
+  vim.fn.writefile({vim.fn.tempname()}, S.registry_file('dead'))  -- never listened on
+  S.register('mine')
+  eq(vim.fn.filereadable(S.registry_file('dead')), 0)
+  eq(vim.fn.filereadable(S.registry_file('live')), 1)
+  eq(vim.fn.filereadable(S.registry_file('mine')), 1)
+  vim.fn.serverstop(server)
 end)
 
 vim.system = real_system

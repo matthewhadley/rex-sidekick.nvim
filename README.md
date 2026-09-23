@@ -1,7 +1,8 @@
 # herdr-sidekick
 
 Link a coding-agent in a [herdr](https://herdr.dev) pane with Neovim. Send prompts, file
-references and code annotations to agents without leaving your buffer.
+references and code annotations to agents without leaving your buffer, and
+let them point you back at code in it.
 
 ## Requirements
 
@@ -134,6 +135,105 @@ agent in one batch.
   everything pending.
 
 Annotations live in memory only and don't survive a Neovim restart.
+
+## Showing code
+
+The other direction: the agent points *you* at code. It publishes a list of
+stops -- file, line range, a short note -- and Neovim jumps to the first,
+highlights its lines and draws the note inline beside them. Step through the
+rest yourself; each jump goes into the jumplist, so `<C-o>` takes you back.
+
+The agent talks to Neovim's own RPC socket through `bin/herdr-sidekick-show`,
+a POSIX shell script around `nvim --server` -- no MCP server or other
+runtime:
+
+```sh
+herdr-sidekick-show <<'JSON'
+{"refs": [{"file": "/abs/path.lua", "line": 10, "end_line": 24, "note": "why"}]}
+JSON
+herdr-sidekick-show next   # or prev, clear, status, focus N
+```
+
+The agent never sees Neovim's socket, since that changes every time Neovim
+starts. Whenever an agent becomes your default -- `assign_default_agent()`,
+the first-send chooser, starting one, or `auto_assign_default` -- Neovim
+records its socket under that agent's herdr pane in
+`$XDG_STATE_HOME/herdr-sidekick/servers/` (default `~/.local/state`), and the
+script looks itself up there. Restart Neovim, let it pick the same agent
+again, and the agent's next call reaches the new instance.
+
+The agent still has to know the script exists. For agents started from
+Neovim, put `show_instructions()` in their system prompt through
+`tools.*.cmd` (below); for one that was already running, call
+`send_show_instructions()` once, which pastes the same text in as a message.
+If the agent's shell is sandboxed, the sandbox has to allow connecting to
+Neovim's socket (for Claude Code, `sandbox.network.allowUnixSockets`).
+
+- `show_next()` / `show_prev()` -- step through the stops, wrapping round.
+- `show_clear()` -- remove the highlights and notes.
+- `show_instructions()` -- the instructions described above, as text.
+- `send_show_instructions()` -- paste them into your default agent and submit.
+
+```lua
+vim.keymap.set("n", "]r", function()
+  require("herdr-sidekick").show_next()
+end, { desc = "herdr-sidekick: next shown location" })
+
+vim.keymap.set("n", "[r", function()
+  require("herdr-sidekick").show_prev()
+end, { desc = "herdr-sidekick: previous shown location" })
+
+vim.keymap.set("n", "<leader>ah", function()
+  require("herdr-sidekick").show_clear()
+end, { desc = "herdr-sidekick: clear shown locations" })
+
+vim.keymap.set("n", "<leader>ai", function()
+  require("herdr-sidekick").send_show_instructions()
+end, { desc = "herdr-sidekick: send show instructions to agent" })
+```
+
+The range, note and note bar use `HerdrSidekickShowRange` (linked to
+`CursorLine`), `HerdrSidekickShowNote` (`Normal`) and `HerdrSidekickShowBar`
+(`DiagnosticInfo`).
+
+### Giving new agents the instructions
+
+`herdr agent start` types the launch command into the new pane's shell, so
+passing the full text as an argument leaves it wrapped across the
+scrollback. Hand the agent a file instead.
+
+Claude reads a system-prompt file at launch, so a temp file is fine:
+
+```lua
+claude = {
+  cmd = function()
+    local path = vim.fn.tempname()
+    vim.fn.writefile(vim.split(require("herdr-sidekick").show_instructions(), "\n"), path)
+    return { "--append-system-prompt-file", path }
+  end,
+},
+```
+
+Codex has no system-prompt file option. Give it a one-line
+`developer_instructions` that points at the file, and it reads the file
+when it first needs it. That can be after Neovim has exited, which deletes
+`tempname()` files, so use a fixed path. The text is the same for every
+Neovim session, so rewriting one file per launch is enough:
+
+```lua
+codex = {
+  cmd = function()
+    local path = vim.fn.stdpath("state") .. "/herdr-sidekick-show-instructions.md"
+    vim.fn.writefile(vim.split(require("herdr-sidekick").show_instructions(), "\n"), path)
+    return { "-c", "developer_instructions=" .. vim.fn.json_encode(
+      "Before showing the user code, answering where something is, or walking through code, read "
+        .. path .. " for how to point their Neovim at it.") }
+  end,
+},
+```
+
+`json_encode` gives a quoted, escaped string that is also valid TOML, which
+is what `-c key=value` expects.
 
 ## Configuration
 

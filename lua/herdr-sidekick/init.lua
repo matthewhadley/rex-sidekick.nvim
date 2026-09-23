@@ -35,8 +35,12 @@
 -- (backed by annotate.lua, which knows nothing about herdr/agents itself)
 -- let several comments build up across different spots before sending
 -- anything, then hand them all to send()/send_to_agent() as one batch.
+--
+-- And one in the other direction: show.lua lets the agent point Neovim at
+-- code (show_next()/show_prev()/show_clear()/show_instructions() below).
 local Herdr = require("herdr-sidekick.herdr")
 local Annotate = require("herdr-sidekick.annotate")
+local Show = require("herdr-sidekick.show")
 
 local M = {}
 
@@ -189,6 +193,16 @@ end
 -- at any time.
 local default_agent
 
+---Every assignment of default_agent goes through here, so the show channel's
+---registry always knows which Neovim this agent's show calls belong to.
+---Registering is a local file write, not a message to the agent, so it is
+---safe even on auto_assign_default's silent path.
+---@param agent table
+local function set_default_agent(agent)
+  default_agent = agent
+  Show.register(agent.pane_id)
+end
+
 ---Shows a picker over every currently running agent (any tab/workspace --
 ---unlike resolve_tab_agent() below, deliberately not scoped to this Neovim
 ---pane's own tab, since the whole point is being able to pin one that
@@ -207,7 +221,7 @@ local function pick_default_agent(on_done)
     return
   end
   if #candidates == 1 then
-    default_agent = candidates[1]
+    set_default_agent(candidates[1])
     vim.notify("herdr-sidekick: default agent set", vim.log.levels.INFO)
     if on_done then
       on_done(default_agent)
@@ -223,7 +237,7 @@ local function pick_default_agent(on_done)
     end,
   }, function(choice)
     if choice then
-      default_agent = choice
+      set_default_agent(choice)
     end
     if on_done then
       on_done(choice)
@@ -274,7 +288,7 @@ local function resolve_default_agent(kind, on_agent, on_cancel)
       return
     end
     if choice ~= start_new then
-      default_agent = choice
+      set_default_agent(choice)
       on_agent(choice)
       return
     end
@@ -327,7 +341,7 @@ auto_assign_default = function()
 
   local same_tab = agents_in_tab(pane.tab_id)
   if #same_tab == 1 then
-    default_agent = same_tab[1]
+    set_default_agent(same_tab[1])
     return
   end
   if #same_tab > 1 or not pane.workspace_id then
@@ -347,7 +361,7 @@ auto_assign_default = function()
 
   local first_tab_agents = agents_in_tab(first_tab_id)
   if #first_tab_agents == 1 then
-    default_agent = first_tab_agents[1]
+    set_default_agent(first_tab_agents[1])
   end
 end
 
@@ -500,7 +514,7 @@ function M.start_sidekick_agent_pane(opts)
     local found
     for _, agent in ipairs(Herdr.list_agents()) do
       if agent.pane_id == pane_id then
-        default_agent = agent
+        set_default_agent(agent)
         found = true
         break
       end
@@ -1248,6 +1262,67 @@ function M.send_annotation_to_agent(id)
     on_sent = function()
       Annotate.delete(id)
     end,
+  })
+end
+
+-- ── Show: the agent points at code ─────────────────────────────────────────
+-- The reverse channel (see show.lua): the agent publishes stops over
+-- Neovim's socket, these step through them. The agent learns how from
+-- show_instructions(), either in its system prompt at start or pasted later
+-- by send_show_instructions(); which Neovim it reaches is resolved per call
+-- by the registry that set_default_agent() keeps up to date.
+
+local plugin_root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
+
+---Jump to the next stop the agent published, wrapping round.
+function M.show_next()
+  Show.next()
+end
+
+---Jump to the previous stop, wrapping round.
+function M.show_prev()
+  Show.prev()
+end
+
+---Remove the agent's highlights and notes and forget its stops.
+function M.show_clear()
+  Show.clear()
+end
+
+---Text telling an agent how to point Neovim at code. The same for every
+---Neovim session -- the socket is looked up per call, never included -- so
+---an agent that saw it once keeps working across Neovim restarts.
+---@return string
+function M.show_instructions()
+  local cmd = vim.fn.shellescape(plugin_root .. "/bin/herdr-sidekick-show")
+  return table.concat({
+    "To show the user code in their Neovim -- when walking them through code, answering",
+    "\"where is X\", or explaining a change -- run this, and Neovim jumps to the first stop,",
+    "highlights its lines and displays your note inline beside them:",
+    "",
+    cmd .. " <<'JSON'",
+    '{"refs": [{"file": "/absolute/path", "line": 10, "end_line": 24, "note": "why this matters"}]}',
+    "JSON",
+    "",
+    "Use absolute paths. `end_line` and `note` are optional; keep notes to a sentence or two.",
+    "Give several refs for a tour in reading order; the user steps through them from Neovim.",
+    'Add "mode": "append" to add stops without replacing the current ones.',
+    "Instead of stdin, the arguments next, prev, clear, status or `focus N` drive an existing tour.",
+    "It prints a JSON reply; ok=false carries an error.",
+  }, "\n")
+end
+
+---Paste show_instructions() into the default agent as a message and submit
+---it, for an agent that was already running when it became the default and
+---so never had them in its system prompt. Also (re)registers this Neovim
+---for it, in case another Neovim had claimed it since.
+function M.send_show_instructions()
+  M.send({
+    text = function(agent)
+      Show.register(agent.pane_id)
+      return "For the rest of this session: " .. M.show_instructions()
+    end,
+    submit = true,
   })
 end
 
