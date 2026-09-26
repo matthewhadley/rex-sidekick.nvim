@@ -143,6 +143,11 @@ stops -- file, line range, a short note -- and Neovim jumps to the first,
 highlights its lines and draws the note inline beside them. Step through the
 rest yourself; each jump goes into the jumplist, so `<C-o>` takes you back.
 
+While a tour is up, a one-line bar floats a line above the bottom of the
+window showing the stop -- `◀ prev  2/4  next ▶  ✕` -- and with `mouse` enabled
+clicking it steps through the stops or, on `✕`, ends the tour. Recolour it
+with the `HerdrSidekickShowNav` highlight group (linked to `StatusLine`).
+
 The agent talks to Neovim's own RPC socket through `bin/herdr-sidekick-show`,
 a POSIX shell script around `nvim --server` -- no MCP server or other
 runtime:

@@ -1,7 +1,8 @@
 -- herdr-sidekick.show: the reverse of send() -- the agent points Neovim at
 -- code. It publishes a list of stops (file, line range, optional note);
 -- Neovim jumps to the first, tints its lines and draws the note as virtual
--- lines beside them, and ]r/[r-style keymaps step through the rest.
+-- lines beside them, and ]r/[r-style keymaps -- or the clickable bar floated
+-- near the bottom of the window -- step through the rest.
 --
 -- The agent reaches this over Neovim's own RPC socket, through
 -- bin/herdr-sidekick-show, which writes the request to a temp file and calls
@@ -27,6 +28,7 @@ local augroup = vim.api.nvim_create_augroup("HerdrSidekickShow", { clear = true 
 vim.api.nvim_set_hl(0, "HerdrSidekickShowRange", { link = "CursorLine", default = true })
 vim.api.nvim_set_hl(0, "HerdrSidekickShowNote", { link = "Normal", default = true })
 vim.api.nvim_set_hl(0, "HerdrSidekickShowBar", { link = "DiagnosticInfo", default = true })
+vim.api.nvim_set_hl(0, "HerdrSidekickShowNav", { link = "StatusLine", default = true })
 
 local BAR = "▌ "
 local MAX_NOTE_LINES = 12
@@ -46,6 +48,9 @@ local marked = {}
 -- The note on screen: { buf, row, above, text, id? }, re-rendered on resize
 -- because virt_lines don't wrap by themselves.
 local note
+-- The navigation bar: a one-line float over `host`, the window showing the
+-- current stop. `hits` maps its columns to actions for click().
+local nav = { buf = nil, win = nil, host = nil, hits = {} }
 
 local function wrap(text, width)
   local lines = {}
@@ -83,9 +88,8 @@ local function render_note()
   if not note or not vim.api.nvim_buf_is_valid(note.buf) then
     return
   end
-  local header = #stops > 1 and (index .. "/" .. #stops .. "  ") or ""
   local virt_lines = {}
-  for _, text in ipairs(wrap(header .. note.text, note_width(note.buf))) do
+  for _, text in ipairs(wrap(note.text, note_width(note.buf))) do
     table.insert(virt_lines, { { BAR, "HerdrSidekickShowBar" }, { text, "HerdrSidekickShowNote" } })
   end
   note.id = vim.api.nvim_buf_set_extmark(note.buf, ns, note.row, 0, {
@@ -95,10 +99,108 @@ local function render_note()
   })
 end
 
+local function close_nav()
+  if nav.win and vim.api.nvim_win_is_valid(nav.win) then
+    vim.api.nvim_win_close(nav.win, true)
+  end
+  nav.win, nav.host = nil, nil
+end
+
+---A click on the bar: the press focused it, this release runs whichever
+---button is under the pointer and hands focus back to the code. Anything
+---else -- a click between buttons, or arriving here from the keyboard --
+---just goes back.
+local function click()
+  local pos = vim.fn.getmousepos()
+  local action
+  if pos.winid == nav.win then
+    for _, hit in ipairs(nav.hits) do
+      if pos.wincol > hit.from and pos.wincol <= hit.to then
+        action = hit.action
+      end
+    end
+  end
+  if nav.host and vim.api.nvim_win_is_valid(nav.host) then
+    vim.api.nvim_set_current_win(nav.host)
+  end
+  if action then
+    M[action]()
+  end
+end
+
+---Draw the bar a line up from the bottom of `nav.host`, right-aligned, so it
+---sits clear of the stop that focus() centred. Too small a window gets none.
+local function render_nav()
+  if #stops == 0 or index == 0 or not (nav.host and vim.api.nvim_win_is_valid(nav.host)) then
+    close_nav()
+    return
+  end
+  local parts = {
+    { " ◀ prev ", "prev" },
+    { " " .. index .. "/" .. #stops .. " " },
+    { " next ▶ ", "next" },
+    { " ✕ ", "clear" },
+  }
+  local text, hits = "", {}
+  for _, part in ipairs(parts) do
+    local from = vim.fn.strdisplaywidth(text)
+    text = text .. part[1]
+    if part[2] then
+      table.insert(hits, { from = from, to = vim.fn.strdisplaywidth(text), action = part[2] })
+    end
+  end
+  nav.hits = hits
+
+  local width = vim.fn.strdisplaywidth(text)
+  local host_width = vim.api.nvim_win_get_width(nav.host)
+  local host_height = vim.api.nvim_win_get_height(nav.host)
+  if host_height < 4 or host_width < width + 2 then
+    local host = nav.host
+    close_nav()
+    nav.host = host
+    return
+  end
+
+  if not (nav.buf and vim.api.nvim_buf_is_valid(nav.buf)) then
+    nav.buf = vim.api.nvim_create_buf(false, true)
+    local map_opts = { buffer = nav.buf, nowait = true }
+    vim.keymap.set("n", "<LeftRelease>", click, map_opts)
+    vim.keymap.set("n", "<CR>", click, map_opts)
+    vim.keymap.set("n", "q", click, map_opts)
+    vim.keymap.set("n", "<Esc>", click, map_opts)
+  end
+  vim.api.nvim_buf_set_lines(nav.buf, 0, -1, false, { text })
+
+  local config = {
+    relative = "win",
+    win = nav.host,
+    row = host_height - 2,
+    col = host_width - width - 1,
+    width = width,
+    height = 1,
+    focusable = true,
+    zindex = 60,
+  }
+  -- Moving it to a host in another tab can fail; reopening always works.
+  if nav.win and vim.api.nvim_win_is_valid(nav.win) and pcall(vim.api.nvim_win_set_config, nav.win, config) then
+    return
+  end
+  if nav.win and vim.api.nvim_win_is_valid(nav.win) then
+    vim.api.nvim_win_close(nav.win, true)
+  end
+  config.style = "minimal"
+  config.noautocmd = true
+  nav.win = vim.api.nvim_open_win(nav.buf, false, config)
+  vim.wo[nav.win].winhighlight = "Normal:HerdrSidekickShowNav"
+end
+
 vim.api.nvim_create_autocmd({ "WinResized", "VimResized", "WinNew", "WinClosed" }, {
   group = augroup,
   callback = function()
-    vim.schedule(render_note)
+    vim.schedule(function()
+      render_note()
+      render_nav()
+    end)
   end,
 })
 
@@ -188,6 +290,8 @@ function M.focus(n)
   end)
   -- Make it current, so the jump isn't hidden behind the window you were in.
   vim.api.nvim_set_current_win(win)
+  nav.host = win
+  render_nav()
 
   return vim.api.nvim_buf_get_name(buf) .. ":" .. from .. "-" .. to
 end
@@ -207,6 +311,7 @@ function M.show(refs, opts)
     vim.list_extend(stops, refs)
   else
     clear_marks()
+    close_nav()
     stops, index = refs, 0
   end
   if opts.focus == false or #stops == 0 then
@@ -234,6 +339,7 @@ end
 ---Remove every mark and forget the stops.
 function M.clear()
   clear_marks()
+  close_nav()
   stops, index = {}, 0
 end
 

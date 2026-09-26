@@ -431,6 +431,39 @@ test('show publishes stops, steps through them and clears', function()
   S.clear()
 end)
 
+test('show floats a clickable bar near the bottom of the window', function()
+  local S = require('herdr-sidekick.show')
+  local file = vim.api.nvim_buf_get_name(source)
+  S.show({{file=file, line=1}, {file=file, line=2}})
+  local host = vim.api.nvim_get_current_win()
+  local function bar()
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_get_config(win).relative == 'win' then return win end
+    end
+  end
+  local win = bar()
+  assert(win, 'no bar')
+  local text = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)[1]
+  contains(text, '1/2')
+  eq(vim.api.nvim_win_get_config(win).row, vim.api.nvim_win_get_height(host) - 2)
+  local function click(needle)
+    local col = vim.fn.strdisplaywidth(text:sub(1, text:find(needle, 1, true) - 1)) + 1
+    local real = vim.fn.getmousepos
+    vim.fn.getmousepos = function() return {winid=win, wincol=col} end
+    vim.api.nvim_set_current_win(win)
+    for _, map in ipairs(vim.api.nvim_buf_get_keymap(0, 'n')) do
+      if map.lhs == '<LeftRelease>' then map.callback() end
+    end
+    vim.fn.getmousepos = real
+  end
+  click('next')
+  eq({S.status().index, vim.api.nvim_get_current_win()}, {2, host})
+  contains(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)[1], '2/2')
+  click('✕')
+  eq({S.status().total, bar()}, {0, nil})
+  eq(vim.api.nvim_get_current_win(), host)
+end)
+
 test('assigning a default registers this Neovim for the show script', function()
   local S = require('herdr-sidekick.show')
   M.assign_default_agent()  -- one candidate, so no picker
