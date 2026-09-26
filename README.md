@@ -145,8 +145,7 @@ rest yourself; each jump goes into the jumplist, so `<C-o>` takes you back.
 
 While a tour is up, a one-line bar floats a line above the bottom of the
 window showing the stop -- `◀ prev  2/4  next ▶  ✕` -- and with `mouse` enabled
-clicking it steps through the stops or, on `✕`, ends the tour. Recolour it
-with the `HerdrSidekickShowNav` highlight group (linked to `StatusLine`).
+clicking it steps through the stops or, on `✕`, ends the tour.
 
 The agent talks to Neovim's own RPC socket through `bin/herdr-sidekick-show`,
 a POSIX shell script around `nvim --server` -- no MCP server or other
@@ -219,9 +218,16 @@ vim.keymap.set("n", "<leader>ai", function()
 end, { desc = "herdr-sidekick: send show instructions to agent" })
 ```
 
-The range, note and note bar use `HerdrSidekickShowRange` (linked to
-`CursorLine`), `HerdrSidekickShowNote` (`Normal`) and `HerdrSidekickShowBar`
-(`DiagnosticInfo`).
+The note, the `▌` beside it and the navigation bar are pink (`#FF8FC7`) by
+default, so the agent's words stand out from the code; the stop's lines are
+tinted with `CursorLine`. Override any of them:
+
+| group | colours | default |
+| --- | --- | --- |
+| `HerdrSidekickShowNote` | the note text | `#FF8FC7` |
+| `HerdrSidekickShowBar` | the `▌` beside the note | `#FF8FC7` |
+| `HerdrSidekickShowNav` | the navigation bar | `#FF8FC7`, bold, on `StatusLine`'s background |
+| `HerdrSidekickShowRange` | the stop's lines | linked to `CursorLine` |
 
 ### Giving new agents the instructions
 

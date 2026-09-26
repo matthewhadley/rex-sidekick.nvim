@@ -23,12 +23,23 @@ local M = {}
 local ns = vim.api.nvim_create_namespace("herdr_sidekick_show")
 local augroup = vim.api.nvim_create_augroup("HerdrSidekickShow", { clear = true })
 
--- Links rather than copied tables, so they follow the colorscheme with no
--- ColorScheme autocmd -- same reasoning as annotate.lua's preview highlight.
-vim.api.nvim_set_hl(0, "HerdrSidekickShowRange", { link = "CursorLine", default = true })
-vim.api.nvim_set_hl(0, "HerdrSidekickShowNote", { link = "Normal", default = true })
-vim.api.nvim_set_hl(0, "HerdrSidekickShowBar", { link = "DiagnosticInfo", default = true })
-vim.api.nvim_set_hl(0, "HerdrSidekickShowNav", { link = "StatusLine", default = true })
+-- The note, its bar and the navigation bar share one pink by default, so
+-- the agent's words stand out from the code they sit in -- linked to Normal,
+-- the note read as more code. The navigation bar keeps StatusLine's
+-- background so it still reads as a panel, which means resolving it, so
+-- this reruns on ColorScheme. `default` throughout: anything the user sets
+-- wins, whichever order the two ColorScheme autocmds run in.
+local PINK = "#FF8FC7"
+
+local function define_highlights()
+  vim.api.nvim_set_hl(0, "HerdrSidekickShowRange", { link = "CursorLine", default = true })
+  vim.api.nvim_set_hl(0, "HerdrSidekickShowNote", { fg = PINK, default = true })
+  vim.api.nvim_set_hl(0, "HerdrSidekickShowBar", { fg = PINK, default = true })
+  local statusline = vim.api.nvim_get_hl(0, { name = "StatusLine", link = false })
+  vim.api.nvim_set_hl(0, "HerdrSidekickShowNav", { fg = PINK, bg = statusline.bg, bold = true, default = true })
+end
+define_highlights()
+vim.api.nvim_create_autocmd("ColorScheme", { group = augroup, callback = define_highlights })
 
 local BAR = "▌ "
 local MAX_NOTE_LINES = 12
