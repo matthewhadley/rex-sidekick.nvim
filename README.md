@@ -169,6 +169,28 @@ Neovim, put `show_instructions()` in their system prompt through
 If the agent's shell is sandboxed, the sandbox has to allow connecting to
 Neovim's socket (for Claude Code, `sandbox.network.allowUnixSockets`).
 
+Or install it as an agent skill, so every agent has it without either step.
+`skills/herdr-sidekick-show/` holds the same text as `show_instructions()` --
+which reads it from there -- with the script alongside. Let `setup()` link
+it into each agent's skills directory:
+
+```lua
+require("herdr-sidekick").setup({
+  install_skill = { "~/.claude/skills", "~/.agents/skills" }, -- Claude Code, Codex
+})
+```
+
+A link rather than a copy, so the skill updates with the plugin; the script
+inside is itself a symlink back to `bin/`, which a copy would break. A link
+left by another checkout of the plugin is repointed at the one Neovim
+loaded; anything else already called `herdr-sidekick-show` there is left
+alone with a warning. `install_skill(dirs)` does the same on demand.
+
+The agent loads it when a request looks like it wants code shown; to be sure,
+invoke it by name -- `/herdr-sidekick-show where is the retry logic?` in
+Claude Code, `$herdr-sidekick-show ...` in Codex. The agent still has to be
+your default in Neovim for the call to reach it.
+
 - `show_next()` / `show_prev()` -- step through the stops, wrapping round.
 - `show_clear()` -- remove the highlights and notes.
 - `show_instructions()` -- the instructions described above, as text.
@@ -252,6 +274,7 @@ require("herdr-sidekick").setup({
   start_retry_ms = 400,
   submit_delay_ms = 200, -- gap between pasting text and submitting it
   auto_assign_default = false, -- see below
+  install_skill = false, -- skills directories to link the show skill into
 })
 ```
 

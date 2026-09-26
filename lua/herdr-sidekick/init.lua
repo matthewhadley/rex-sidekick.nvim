@@ -44,6 +44,9 @@ local Show = require("herdr-sidekick.show")
 
 local M = {}
 
+-- The repository root: bin/ and skills/ are found relative to it.
+local plugin_root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
+
 -- Forward-declared: M.setup() below needs to reference it before its actual
 -- definition further down (once default_agent and the agent-listing helpers
 -- it uses are in scope) -- a plain `local` here captures the right upvalue
@@ -109,13 +112,49 @@ local defaults = {
   -- plugin's other options, this one takes an action (herdr CLI calls) at
   -- startup rather than just being read later, so it's opt-in.
   auto_assign_default = false,
+  -- Agent skills directories (e.g. "~/.claude/skills") to link the
+  -- herdr-sidekick-show skill into at setup(). Off by default for the same
+  -- reason: it writes outside Neovim's own directories.
+  ---@type string|string[]|false
+  install_skill = false,
 }
 
 M.opts = vim.deepcopy(defaults)
 
+local SKILL = "herdr-sidekick-show"
+
+---Symlink skills/herdr-sidekick-show into each directory, so the skill
+---follows this checkout as it updates. A link left by another copy of the
+---plugin is repointed at this one; anything else already at that name is
+---left alone.
+---@param dirs string|string[]
+function M.install_skill(dirs)
+  local source = plugin_root .. "/skills/" .. SKILL
+  for _, dir in ipairs(type(dirs) == "table" and dirs or { dirs }) do
+    local target = vim.fs.normalize(dir) .. "/" .. SKILL
+    local stat = vim.uv.fs_lstat(target)
+    local link = stat and stat.type == "link" and vim.uv.fs_readlink(target)
+    if stat and not (link and link:match("/skills/" .. vim.pesc(SKILL) .. "$")) then
+      vim.notify("herdr-sidekick: not replacing " .. target .. ", which it didn't create", vim.log.levels.WARN)
+    elseif link ~= source then
+      if link then
+        os.remove(target)
+      end
+      vim.fn.mkdir(vim.fs.dirname(target), "p")
+      local ok, err = vim.uv.fs_symlink(source, target)
+      if not ok then
+        vim.notify("herdr-sidekick: could not link " .. target .. ": " .. err, vim.log.levels.WARN)
+      end
+    end
+  end
+end
+
 ---@param opts? herdr-sidekick.Opts
 function M.setup(opts)
   M.opts = vim.tbl_deep_extend("force", defaults, opts or {})
+  if M.opts.install_skill then
+    M.install_skill(M.opts.install_skill)
+  end
   if M.opts.auto_assign_default then
     -- Deferred rather than run inline here: these are several blocking
     -- herdr CLI round-trips (vim.system():wait() each), which would
@@ -1272,7 +1311,6 @@ end
 -- by send_show_instructions(); which Neovim it reaches is resolved per call
 -- by the registry that set_default_agent() keeps up to date.
 
-local plugin_root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
 
 ---Jump to the next stop the agent published, wrapping round.
 function M.show_next()
@@ -1292,24 +1330,27 @@ end
 ---Text telling an agent how to point Neovim at code. The same for every
 ---Neovim session -- the socket is looked up per call, never included -- so
 ---an agent that saw it once keeps working across Neovim restarts.
+---
+---The body of skills/herdr-sidekick-show/SKILL.md, so the skill and the
+---system-prompt route can't drift apart. The skill names the script relative
+---to its own directory; here it becomes an absolute path.
 ---@return string
 function M.show_instructions()
+  local lines = vim.fn.readfile(plugin_root .. "/skills/herdr-sidekick-show/SKILL.md")
+  -- Drop the frontmatter: everything up to the second `---`.
+  local body, fences = {}, 0
+  for _, line in ipairs(lines) do
+    if fences >= 2 then
+      table.insert(body, line)
+    elseif line == "---" then
+      fences = fences + 1
+    end
+  end
   local cmd = vim.fn.shellescape(plugin_root .. "/bin/herdr-sidekick-show")
-  return table.concat({
-    "To show the user code in their Neovim -- when walking them through code, answering",
-    "\"where is X\", or explaining a change -- run this, and Neovim jumps to the first stop,",
-    "highlights its lines and displays your note inline beside them:",
-    "",
-    cmd .. " <<'JSON'",
-    '{"refs": [{"file": "/absolute/path", "line": 10, "end_line": 24, "note": "why this matters"}]}',
-    "JSON",
-    "",
-    "Use absolute paths. `end_line` and `note` are optional; keep notes to a sentence or two.",
-    "Give several refs for a tour in reading order; the user steps through them from Neovim.",
-    'Add "mode": "append" to add stops without replacing the current ones.',
-    "Instead of stdin, the arguments next, prev, clear, status or `focus N` drive an existing tour.",
-    "It prints a JSON reply; ok=false carries an error.",
-  }, "\n")
+  local text = vim.trim(table.concat(body, "\n"))
+  return (text:gsub("scripts/herdr%-sidekick%-show", function()
+    return cmd
+  end))
 end
 
 ---Paste show_instructions() into the default agent as a message and submit

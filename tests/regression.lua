@@ -457,6 +457,22 @@ test('registering prunes entries whose Neovim is gone', function()
   vim.fn.serverstop(server)
 end)
 
+test('install_skill links the skill, repoints its own links, spares the rest', function()
+  local root, source = vim.fn.tempname(), vim.fn.getcwd() .. '/skills/herdr-sidekick-show'
+  local fresh, stale, foreign = root .. '/fresh', root .. '/stale', root .. '/foreign'
+  vim.fn.mkdir(stale, 'p')
+  vim.uv.fs_symlink('/old/checkout/skills/herdr-sidekick-show', stale .. '/herdr-sidekick-show')
+  vim.fn.mkdir(foreign .. '/herdr-sidekick-show', 'p')  -- a real directory, not ours
+  M.setup({install_skill = {fresh, stale, foreign}})
+  eq(vim.uv.fs_readlink(fresh .. '/herdr-sidekick-show'), source)
+  eq(vim.uv.fs_readlink(stale .. '/herdr-sidekick-show'), source)
+  eq(vim.uv.fs_lstat(foreign .. '/herdr-sidekick-show').type, 'directory')
+  contains(notices[#notices], 'not replacing')
+  M.install_skill(fresh)  -- idempotent
+  eq(vim.uv.fs_readlink(fresh .. '/herdr-sidekick-show'), source)
+  eq(vim.fn.filereadable(fresh .. '/herdr-sidekick-show/scripts/herdr-sidekick-show'), 1)
+end)
+
 vim.system = real_system
 print(string.format('%d regression tests passed', passed))
 vim.cmd('qa!')
