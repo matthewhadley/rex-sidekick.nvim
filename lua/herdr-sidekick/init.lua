@@ -1304,6 +1304,44 @@ function M.send_annotation_to_agent(id)
   })
 end
 
+---Put `text` on the system clipboard (the `+` register).
+---@param text string
+---@param what string
+local function copy_to_clipboard(text, what)
+  vim.fn.setreg("+", text)
+  vim.notify("herdr-sidekick: copied " .. what .. " to the clipboard", vim.log.levels.INFO)
+end
+
+---Copy every pending annotation to the clipboard, in the same form a batch
+---send delivers, then clear them -- the list's `<C-y>`, treated as one more
+---place to send them.
+---@param opts? { on_copied?: fun() }
+function M.copy_annotations(opts)
+  opts = opts or {}
+  local text = Annotate.render(false)
+  if not text then
+    vim.notify("herdr-sidekick: no annotations to copy", vim.log.levels.WARN)
+    return
+  end
+  copy_to_clipboard(text, "annotations")
+  Annotate.clear()
+  if opts.on_copied then
+    opts.on_copied()
+  end
+end
+
+---Copy one pending annotation to the clipboard, then remove it -- the
+---comment box's `<C-y>`, the clipboard counterpart of send_annotation().
+---@param id integer
+function M.copy_annotation(id)
+  local text = Annotate.render_one(id, false)
+  if not text then
+    return
+  end
+  copy_to_clipboard(text, "annotation")
+  Annotate.delete(id)
+end
+
 -- ── Show: the agent points at code ─────────────────────────────────────────
 -- The reverse channel (see show.lua): the agent publishes stops over
 -- Neovim's socket, these step through them. The agent learns how from

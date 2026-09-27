@@ -272,6 +272,23 @@ test('single annotation successful send uses target path and removes only itself
   contains(calls[1][5], vim.api.nvim_buf_get_name(source) .. ':1-1')
 end)
 
+test('copying annotations puts them on the clipboard and clears them', function()
+  add({1,1})
+  add({3,3})
+  local registers = {}
+  local real_setreg = vim.fn.setreg
+  vim.fn.setreg = function(reg, text) registers[reg] = text end
+  M.copy_annotation(1)
+  contains(registers['+'], '\nexample-' .. serial .. '.lua:1-1')
+  eq(A.render_one(1, false), nil)
+  assert(A.render_one(2, false))
+  M.copy_annotations()
+  vim.fn.setreg = real_setreg
+  contains(registers['+'], 'Review these annotations')
+  contains(registers['+'], '\nexample-' .. serial .. '.lua:3-3')
+  assert(A.is_empty())
+end)
+
 test('process launch failure retains pending annotations', function()
   M.assign_default_agent()
   add()

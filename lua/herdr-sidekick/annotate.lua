@@ -298,10 +298,11 @@ end
 ---`<CR>` calls `callback` with the buffer's final text and `"save"`; `<C-s>`/
 ---`<C-t>` do the same but with `"send"`/`"send_other"`, for M.add() to send
 ---just this one annotation immediately instead of adding it to the pending
----batch; `<Esc>` calls `callback` with nil (cancelled, no change). `<S-CR>`/
+---batch; `<C-y>` likewise, with `"copy"`, to copy it to the clipboard
+---instead; `<Esc>` calls `callback` with nil (cancelled, no change). `<S-CR>`/
 ---`<M-CR>` (Option+Enter) insert a literal newline instead.
 ---@param initial_text string?
----@param callback fun(text: string?, action: "save"|"send"|"send_other"?)
+---@param callback fun(text: string?, action: "save"|"send"|"send_other"|"copy"?)
 local function open_dialog(initial_text, callback)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].buftype = "nofile"
@@ -338,7 +339,7 @@ local function open_dialog(initial_text, callback)
     border = "rounded",
     title = { { " Annotation ", "HerdrSidekickFloatTitle" } },
     title_pos = "center",
-    footer = { { " [<CR>] Save · [<C-s>] Send · [<C-t>] To Other Agent ", "HerdrSidekickFloatFooter" } },
+    footer = { { " [<CR>] Save · [<C-s>] Send · [<C-t>] To Other Agent · [<C-y>] Copy ", "HerdrSidekickFloatFooter" } },
     footer_pos = "center",
   })
   vim.wo[win].wrap = true
@@ -395,6 +396,7 @@ local function open_dialog(initial_text, callback)
   vim.keymap.set({ "n", "i" }, "<Esc>", function() finish(false) end, map_opts)
   vim.keymap.set({ "n", "i" }, "<C-s>", function() finish(true, "send") end, map_opts)
   vim.keymap.set({ "n", "i" }, "<C-t>", function() finish(true, "send_other") end, map_opts)
+  vim.keymap.set({ "n", "i" }, "<C-y>", function() finish(true, "copy") end, map_opts)
   vim.keymap.set({ "n", "i" }, "<S-CR>", newline, map_opts)
   vim.keymap.set({ "n", "i" }, "<M-CR>", newline, map_opts)
 
@@ -451,14 +453,16 @@ function M.add(bufnr, range)
     end
     notify_change()
 
-    -- <C-s>/<C-t> in the box: send just this one annotation right away
-    -- instead of leaving it pending for a later batch send. Lazy require --
+    -- <C-s>/<C-t>/<C-y> in the box: send (or copy) just this one annotation
+    -- right away instead of leaving it pending for a later batch. Lazy require --
     -- this only runs on a later keypress, well after both modules have
     -- finished loading, unlike a require at this file's top level would be.
     if action == "send" then
       require("herdr-sidekick").send_annotation(a.id)
     elseif action == "send_other" then
       require("herdr-sidekick").send_annotation_to_agent(a.id)
+    elseif action == "copy" then
+      require("herdr-sidekick").copy_annotation(a.id)
     end
   end)
 end
@@ -481,8 +485,9 @@ end
 ---unlike preview -- not restoring the window afterward), not advertised in
 ---the footer since moving the list cursor already previews each spot;
 ---`<C-s>`/`<C-t>` batch-send everything to our agent or another one, same
----as prompt()'s own keys; `q`/`<Esc>` close (also not advertised, but
----always available).
+---as prompt()'s own keys; `<C-y>` copies everything to the clipboard
+---instead, clearing it the same way a send does; `q`/`<Esc>` close (also
+---not advertised, but always available).
 function M.list()
   if #annotations == 0 then
     vim.notify("herdr-sidekick: no annotations", vim.log.levels.INFO)
@@ -621,7 +626,7 @@ function M.list()
     border = "rounded",
     title = { { " Annotations ", "HerdrSidekickFloatTitle" } },
     title_pos = "center",
-    footer = { { " [d] Delete · [<C-s>] Send · [<C-t>] To Other Agent ", "HerdrSidekickFloatFooter" } },
+    footer = { { " [d] Delete · [<C-s>] Send · [<C-t>] To Other Agent · [<C-y>] Copy ", "HerdrSidekickFloatFooter" } },
     footer_pos = "center",
   })
   vim.wo[win].cursorline = true
@@ -818,6 +823,10 @@ function M.list()
 
   vim.keymap.set("n", "<C-t>", function()
     require("herdr-sidekick").send_annotations_to_agent({ on_sent = close })
+  end, map_opts)
+
+  vim.keymap.set("n", "<C-y>", function()
+    require("herdr-sidekick").copy_annotations({ on_copied = close })
   end, map_opts)
 end
 

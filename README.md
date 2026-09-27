@@ -121,18 +121,22 @@ agent in one batch.
 
 - `annotate()` -- opens a small comment box for the current selection or
   line. `<CR>` saves it to the pending batch; `<C-s>`/`<C-t>` also send just
-  that one comment immediately. A `C>` sign in the gutter marks annotated
+  that one comment immediately, and `<C-y>` copies it to the clipboard
+  instead. A `C>` sign in the gutter marks annotated
   lines; re-annotating the same spot edits it instead of duplicating it, and
   saving an empty box removes it. Two different runs of the same line count
   as different spots, so a line can carry more than one comment.
 - `annotation_list()` (`<leader>al`) -- a floating list of everything
   pending. Moving through it previews each spot in your buffer, highlighting
   exactly what the comment covers; `d` deletes, `<CR>` jumps to it,
-  `<C-s>`/`<C-t>` send the whole batch, `q`/`<Esc>` close.
+  `<C-s>`/`<C-t>` send the whole batch, `<C-y>` copies it to the clipboard,
+  `q`/`<Esc>` close. Copying clears what it copied, the same as a send.
 - `send_annotation(id)` / `send_annotation_to_agent(id)` -- send one pending
   annotation immediately.
 - `send_annotations()` / `send_annotations_to_agent()` -- send and clear
   everything pending.
+- `copy_annotation(id)` / `copy_annotations()` -- the same, but onto the
+  clipboard (`+` register), with paths relative to Neovim's cwd.
 
 Annotations live in memory only and don't survive a Neovim restart.
 
