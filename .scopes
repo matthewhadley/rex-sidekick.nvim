@@ -4,6 +4,7 @@ annotate          annotate.lua: comment boxes, the list view, batch rendering
 prompt            the prompt float and selection sends
 show              show.lua and the show-me tour
 herdr             herdr.lua, the wrapper around the herdr CLI
+rex               rex.lua, the same wrapper around the rex CLI, and mux.lua, which picks one
 agent-resolution  choosing which agent a send targets
 skill             skills/ and install_skill()
 setup             setup(), options and highlights

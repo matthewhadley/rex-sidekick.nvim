@@ -3,6 +3,9 @@
 vim.opt.rtp:prepend(vim.fn.getcwd())
 -- Keeps show.lua's registry out of the real ~/.local/state.
 vim.env.XDG_STATE_HOME = vim.fn.tempname()
+-- The herdr wrapper, wherever the tests run; the Rex tests at the end choose
+-- Rex themselves.
+vim.env.SIDEKICK_MUX = 'herdr'
 local real_system = vim.system
 local passed = 0
 local M, A, H, source, agents, calls, pending, notices, fail
@@ -25,7 +28,7 @@ local function reset()
   for _, win in ipairs(vim.api.nvim_list_wins()) do
     if vim.api.nvim_win_get_config(win).relative ~= '' then vim.api.nvim_win_close(win, true) end
   end
-  for _, module in ipairs({'herdr-sidekick', 'herdr-sidekick.annotate', 'herdr-sidekick.herdr', 'herdr-sidekick.show'}) do
+  for _, module in ipairs({'herdr-sidekick', 'herdr-sidekick.annotate', 'herdr-sidekick.herdr', 'herdr-sidekick.rex', 'herdr-sidekick.mux', 'herdr-sidekick.show'}) do
     package.loaded[module] = nil
   end
   calls, pending, notices, fail = {}, nil, {}, nil
@@ -521,6 +524,86 @@ test('install_skill links the skill, repoints its own links, spares the rest', f
   M.install_skill(fresh)  -- idempotent
   eq(vim.uv.fs_readlink(fresh .. '/herdr-sidekick-show'), source)
   eq(vim.fn.filereadable(fresh .. '/herdr-sidekick-show/scripts/herdr-sidekick-show'), 1)
+end)
+
+-- Rex: rex.lua answers in herdr's terms from what `rex do` returns.
+local function rex_mock(answer)
+  local seen = {}
+  vim.system = function(cmd, opts)
+    local args = vim.json.decode(cmd[5])
+    table.insert(seen, {cmd = cmd, args = args, script = opts.stdin})
+    return {wait = function()
+      return {code = 0, stdout = vim.json.encode(answer(args)), stderr = ''}
+    end}
+  end
+  return seen, require('herdr-sidekick.rex')
+end
+local claude_pane = {session_id = 'session:s1', window_id = 'window:w1', block_id = 'block:01a1-5861',
+  label = 'shell',
+  status = {records = {{state = 'idle', app = 'claude', updated_at = '2026-10-30T19:33:44.311-05:00'}}},
+  process = {foreground = {pid = 10, name = 'claude-code-wrapper-1.15.0', argv0 = 'claude', cwd = '/src/tsk'}}}
+
+test('Rex: a pane holds an agent while its program is one', function()
+  local _, R = rex_mock(function() return {} end)
+  eq(R.agent_from(claude_pane), {pane_id = 'block:01a1-5861', tab_id = 'window:w1',
+    workspace_id = 'session:s1', agent = 'claude', cwd = '/src/tsk', agent_status = 'idle'})
+  -- A shell with what the agent left behind is no agent.
+  eq(R.agent_from({block_id = 'block:2', status = {records = {{state = 'done', app = 'claude'}}},
+    process = {foreground = {argv0 = '-zsh', name = 'zsh'}}}), nil)
+  -- Named, reporting nothing, and JSON's nulls where Rex has nothing to say.
+  local codex = R.agent_from(vim.json.decode([[{"block_id":"block:3","label":"codex-t12",
+    "status":{"records":{}},"process":{"foreground":{"argv0":"node","script":"/usr/lib/codex","cwd":null}}}]]))
+  eq({codex.agent, codex.name, codex.agent_status}, {'codex', 'codex-t12', nil})
+  eq({R.kind_of('gemini'), R.kind_of('gemini-tool'), R.kind_of(vim.NIL)}, {'gemini', nil, nil})
+end)
+
+test('Rex: sessions and windows are workspaces and tabs', function()
+  local _, R = rex_mock(function()
+    return {sessions = {
+      {session_id = 'session:a', label = 'busy', windows = {
+        {window_id = 'window:01a1-bb2c8996', label = 'Window bb2c8996'},
+        {window_id = 'window:01a1-08fb9193', label = 'review'}}},
+      {session_id = 'session:01a1-0b0b0b0b', label = 'Session 0b0b0b0b', windows = vim.empty_dict()}}}
+  end)
+  eq(R.list_workspaces(), {{workspace_id = 'session:a', label = 'busy', number = 1},
+    {workspace_id = 'session:01a1-0b0b0b0b', number = 2}})
+  eq(R.list_tabs(), {
+    {tab_id = 'window:01a1-bb2c8996', workspace_id = 'session:a', label = '1', number = 1},
+    {tab_id = 'window:01a1-08fb9193', workspace_id = 'session:a', label = 'review', number = 2}})
+end)
+
+test('Rex: chosen in a Rex terminal, and herdr inside it is innermost', function()
+  local saved = {vim.env.SIDEKICK_MUX, vim.env.HERDR_ENV, vim.env.REX_SESSION}
+  vim.env.SIDEKICK_MUX, vim.env.HERDR_ENV, vim.env.REX_SESSION = nil, nil, 'session:s1'
+  package.loaded['herdr-sidekick.mux'] = nil
+  eq(require('herdr-sidekick.mux').name, 'Rex')
+  vim.env.HERDR_ENV = '1'
+  package.loaded['herdr-sidekick.mux'] = nil
+  eq(require('herdr-sidekick.mux'), require('herdr-sidekick.herdr'))
+  vim.env.SIDEKICK_MUX, vim.env.HERDR_ENV, vim.env.REX_SESSION = saved[1], saved[2], saved[3]
+end)
+
+test('Rex: starting types the command into the shell and waits for the agent', function()
+  local seen, R = rex_mock(function(args)
+    if args.line then return {ok = true} end
+    return {sessions = {}, panes = {claude_pane}}
+  end)
+  local ok = R.agent_start('claude-5861', 'claude', 'block:01a1-5861',
+    {'--append-system-prompt-file', "/tmp/it's here"})
+  eq(ok, true)
+  eq(seen[1].args, {block_id = 'block:01a1-5861', name = 'claude-5861',
+    line = [[claude --append-system-prompt-file '/tmp/it'\''s here']]})
+  contains(seen[1].script, 'set_block_label')
+  eq(seen[2].args, {panes = true, block_id = 'block:01a1-5861'})
+end)
+
+test('Rex: text over lines goes as a paste, and Return on its own', function()
+  local seen, R = rex_mock(function() return {ok = true} end)
+  eq(R.send_text('block:1', 'one\ntwo'), true)
+  eq(R.submit('block:1'), true)
+  eq(seen[1].args, {block_id = 'block:1', text = 'one\ntwo'})
+  eq(seen[2].args, {block_id = 'block:1', submit = true})
+  contains(seen[1].script, 'type = "paste"')
 end)
 
 vim.system = real_system

@@ -1,6 +1,6 @@
 ---
 name: herdr-sidekick-show
-description: Show the user code in their Neovim -- jump to it, highlight the lines and put a note beside them. Use when running in a herdr pane alongside Neovim and walking the user through code, answering "where is X", "show me", or explaining a change.
+description: Show the user code in their Neovim -- jump to it, highlight the lines and put a note beside them. Use when running in a herdr or Rex pane alongside Neovim and walking the user through code, answering "where is X", "show me", or explaining a change.
 ---
 
 To show the user code in their Neovim -- when walking them through code, answering

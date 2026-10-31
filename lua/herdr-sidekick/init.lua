@@ -1,5 +1,7 @@
 -- herdr-sidekick: drive a coding-agent CLI in a real herdr pane from Neovim,
--- with ability to send file/selection references and annotaions.
+-- with ability to send file/selection references and annotaions. In Rex too:
+-- what follows says herdr, and rex.lua answers the same questions in herdr's
+-- terms (see mux.lua).
 --
 -- The agent runs in its own herdr pane rather than a Neovim `:terminal`,
 -- because herdr's agent tracking (annotate, catchup, memex, herdr-topbar,
@@ -38,7 +40,10 @@
 --
 -- And one in the other direction: show.lua lets the agent point Neovim at
 -- code (show_next()/show_prev()/show_clear()/show_instructions() below).
-local Herdr = require("herdr-sidekick.herdr")
+-- herdr.lua or rex.lua, by the multiplexer Neovim runs in (see mux.lua). Both
+-- speak herdr's terms -- workspaces, tabs, panes -- so the rest of this file
+-- is written in them.
+local Herdr = require("herdr-sidekick.mux")
 local Annotate = require("herdr-sidekick.annotate")
 local Show = require("herdr-sidekick.show")
 
@@ -502,7 +507,13 @@ function M.start(cwd, kind, on_ready, on_cancel)
   -- non-word characters: herdr agent names must be lowercase-only (plus
   -- digits/-/_), and pane ids like "wM:p7" contain uppercase letters --
   -- confirmed by a real invalid_agent_name error otherwise.
-  local agent_name = (tool.name or kind) .. "-" .. pane.pane_id:gsub("%W", ""):lower()
+  -- A Rex pane's id is a UUID (`block:01a1...5861`), of which the last four
+  -- digits say enough.
+  local suffix = pane.pane_id:gsub("%W", ""):lower()
+  if pane.pane_id:find("^block:") then
+    suffix = suffix:sub(-4)
+  end
+  local agent_name = (tool.name or kind) .. "-" .. suffix
 
   local ok, start_err
   for _ = 1, M.opts.start_retries do
