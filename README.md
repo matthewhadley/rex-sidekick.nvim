@@ -1,4 +1,4 @@
-# herdr-sidekick
+# rex-sidekick.nvim
 
 Link a coding-agent in a [Rex](https://www.superlogical.com/rex) pane with
 Neovim. Send prompts, file
@@ -17,15 +17,15 @@ let them point you back at code in it.
 With `vim.pack`:
 
 ```lua
-vim.pack.add({ "https://github.com/matthewhadley/herdr-sidekick" })
-require("herdr-sidekick").setup({})
+vim.pack.add({ "https://github.com/matthewhadley/rex-sidekick.nvim" })
+require("rex-sidekick").setup({})
 ```
 
 Or a local checkout:
 
 ```lua
-vim.opt.rtp:prepend(vim.fn.expand("~/dev/herdr-sidekick"))
-require("herdr-sidekick").setup({})
+vim.opt.rtp:prepend(vim.fn.expand("~/dev/rex-sidekick.nvim"))
+require("rex-sidekick").setup({})
 ```
 
 ## Usage
@@ -34,40 +34,40 @@ No default keymaps -- map the functions you want:
 
 ```lua
 vim.keymap.set({ "n", "x" }, "<leader>ac", function()
-  require("herdr-sidekick").start_sidekick_agent_pane()
-end, { desc = "herdr-sidekick: start or reveal sidekick agent pane" })
+  require("rex-sidekick").start_sidekick_agent_pane()
+end, { desc = "rex-sidekick: start or reveal sidekick agent pane" })
 
 vim.keymap.set({ "n", "x" }, "<leader>ap", function()
-  require("herdr-sidekick").prompt()
-end, { desc = "herdr-sidekick: prompt agent" })
+  require("rex-sidekick").prompt()
+end, { desc = "rex-sidekick: prompt agent" })
 
 vim.keymap.set("x", "<leader>as", function()
-  require("herdr-sidekick").send_selection()
-end, { desc = "herdr-sidekick: send selection to sidekick agent" })
+  require("rex-sidekick").send_selection()
+end, { desc = "rex-sidekick: send selection to sidekick agent" })
 
 vim.keymap.set("n", "<leader>as", function()
-  require("herdr-sidekick").send()
-end, { desc = "herdr-sidekick: send file reference to sidekick agent" })
+  require("rex-sidekick").send()
+end, { desc = "rex-sidekick: send file reference to sidekick agent" })
 
 vim.keymap.set("x", "<leader>at", function()
-  require("herdr-sidekick").send_selection_to_agent()
-end, { desc = "herdr-sidekick: send selection to other agent" })
+  require("rex-sidekick").send_selection_to_agent()
+end, { desc = "rex-sidekick: send selection to other agent" })
 
 vim.keymap.set("n", "<leader>at", function()
-  require("herdr-sidekick").send_to_agent()
-end, { desc = "herdr-sidekick: send file reference to other agent" })
+  require("rex-sidekick").send_to_agent()
+end, { desc = "rex-sidekick: send file reference to other agent" })
 
 vim.keymap.set({ "n", "x" }, "<leader>an", function()
-  require("herdr-sidekick").annotate()
-end, { desc = "herdr-sidekick: annotate selection/line" })
+  require("rex-sidekick").annotate()
+end, { desc = "rex-sidekick: annotate selection/line" })
 
 vim.keymap.set("n", "<leader>al", function()
-  require("herdr-sidekick").annotation_list()
-end, { desc = "herdr-sidekick: list annotations" })
+  require("rex-sidekick").annotation_list()
+end, { desc = "rex-sidekick: list annotations" })
 
 vim.keymap.set("n", "<leader>ad", function()
-  require("herdr-sidekick").assign_default_agent()
-end, { desc = "herdr-sidekick: assign default sidekick agent" })
+  require("rex-sidekick").assign_default_agent()
+end, { desc = "rex-sidekick: assign default sidekick agent" })
 ```
 
 ### Two ways to send
@@ -153,22 +153,22 @@ While a tour is up, a one-line bar floats a line above the bottom of the
 window showing the stop -- `◀ prev  2/4  next ▶  ✕` -- and with `mouse` enabled
 clicking it steps through the stops or, on `✕`, ends the tour.
 
-The agent talks to Neovim's own RPC socket through `bin/herdr-sidekick-show`,
+The agent talks to Neovim's own RPC socket through `bin/rex-sidekick-show`,
 a POSIX shell script around `nvim --server` -- no MCP server or other
 runtime:
 
 ```sh
-herdr-sidekick-show <<'JSON'
+rex-sidekick-show <<'JSON'
 {"refs": [{"file": "/abs/path.lua", "line": 10, "end_line": 24, "note": "why"}]}
 JSON
-herdr-sidekick-show next   # or prev, clear, status, focus N
+rex-sidekick-show next   # or prev, clear, status, focus N
 ```
 
 The agent never sees Neovim's socket, since that changes every time Neovim
 starts. Whenever an agent becomes your default -- `assign_default_agent()`,
 the first-send chooser, starting one, or `auto_assign_default` -- Neovim
 records its socket under that agent's pane in
-`$XDG_STATE_HOME/herdr-sidekick/servers/` (default `~/.local/state`), and the
+`$XDG_STATE_HOME/rex-sidekick/servers/` (default `~/.local/state`), and the
 script looks itself up there. Restart Neovim, let it pick the same agent
 again, and the agent's next call reaches the new instance.
 
@@ -180,12 +180,12 @@ If the agent's shell is sandboxed, the sandbox has to allow connecting to
 Neovim's socket (for Claude Code, `sandbox.network.allowUnixSockets`).
 
 Or install it as an agent skill, so every agent has it without either step.
-`skills/herdr-sidekick-show/` holds the same text as `show_instructions()` --
+`skills/rex-sidekick-show/` holds the same text as `show_instructions()` --
 which reads it from there -- with the script alongside. Let `setup()` link
 it into each agent's skills directory:
 
 ```lua
-require("herdr-sidekick").setup({
+require("rex-sidekick").setup({
   install_skill = { "~/.claude/skills", "~/.agents/skills" }, -- Claude Code, Codex
 })
 ```
@@ -193,12 +193,12 @@ require("herdr-sidekick").setup({
 A link rather than a copy, so the skill updates with the plugin; the script
 inside is itself a symlink back to `bin/`, which a copy would break. A link
 left by another checkout of the plugin is repointed at the one Neovim
-loaded; anything else already called `herdr-sidekick-show` there is left
+loaded; anything else already called `rex-sidekick-show` there is left
 alone with a warning. `install_skill(dirs)` does the same on demand.
 
 The agent loads it when a request looks like it wants code shown; to be sure,
-invoke it by name -- `/herdr-sidekick-show where is the retry logic?` in
-Claude Code, `$herdr-sidekick-show ...` in Codex. The agent still has to be
+invoke it by name -- `/rex-sidekick-show where is the retry logic?` in
+Claude Code, `$rex-sidekick-show ...` in Codex. The agent still has to be
 your default in Neovim for the call to reach it.
 
 - `show_next()` / `show_prev()` -- step through the stops, wrapping round.
@@ -208,20 +208,20 @@ your default in Neovim for the call to reach it.
 
 ```lua
 vim.keymap.set("n", "]r", function()
-  require("herdr-sidekick").show_next()
-end, { desc = "herdr-sidekick: next shown location" })
+  require("rex-sidekick").show_next()
+end, { desc = "rex-sidekick: next shown location" })
 
 vim.keymap.set("n", "[r", function()
-  require("herdr-sidekick").show_prev()
-end, { desc = "herdr-sidekick: previous shown location" })
+  require("rex-sidekick").show_prev()
+end, { desc = "rex-sidekick: previous shown location" })
 
 vim.keymap.set("n", "<leader>ah", function()
-  require("herdr-sidekick").show_clear()
-end, { desc = "herdr-sidekick: clear shown locations" })
+  require("rex-sidekick").show_clear()
+end, { desc = "rex-sidekick: clear shown locations" })
 
 vim.keymap.set("n", "<leader>ai", function()
-  require("herdr-sidekick").send_show_instructions()
-end, { desc = "herdr-sidekick: send show instructions to agent" })
+  require("rex-sidekick").send_show_instructions()
+end, { desc = "rex-sidekick: send show instructions to agent" })
 ```
 
 The note, the `▌` beside it and the navigation bar are pink (`#FF8FC7`) by
@@ -230,10 +230,10 @@ tinted with `CursorLine`. Override any of them:
 
 | group | colours | default |
 | --- | --- | --- |
-| `HerdrSidekickShowNote` | the note text | `#FF8FC7` |
-| `HerdrSidekickShowBar` | the `▌` beside the note | `#FF8FC7` |
-| `HerdrSidekickShowNav` | the navigation bar | `#FF8FC7`, bold, on `StatusLine`'s background |
-| `HerdrSidekickShowRange` | the stop's lines | linked to `CursorLine` |
+| `RexSidekickShowNote` | the note text | `#FF8FC7` |
+| `RexSidekickShowBar` | the `▌` beside the note | `#FF8FC7` |
+| `RexSidekickShowNav` | the navigation bar | `#FF8FC7`, bold, on `StatusLine`'s background |
+| `RexSidekickShowRange` | the stop's lines | linked to `CursorLine` |
 
 ### Giving new agents the instructions
 
@@ -246,7 +246,7 @@ Claude reads a system-prompt file at launch, so a temp file is fine:
 claude = {
   cmd = function()
     local path = vim.fn.tempname()
-    vim.fn.writefile(vim.split(require("herdr-sidekick").show_instructions(), "\n"), path)
+    vim.fn.writefile(vim.split(require("rex-sidekick").show_instructions(), "\n"), path)
     return { "--append-system-prompt-file", path }
   end,
 },
@@ -261,8 +261,8 @@ Neovim session, so rewriting one file per launch is enough:
 ```lua
 codex = {
   cmd = function()
-    local path = vim.fn.stdpath("state") .. "/herdr-sidekick-show-instructions.md"
-    vim.fn.writefile(vim.split(require("herdr-sidekick").show_instructions(), "\n"), path)
+    local path = vim.fn.stdpath("state") .. "/rex-sidekick-show-instructions.md"
+    vim.fn.writefile(vim.split(require("rex-sidekick").show_instructions(), "\n"), path)
     return { "-c", "developer_instructions=" .. vim.fn.json_encode(
       "Before showing the user code, answering where something is, or walking through code, read "
         .. path .. " for how to point their Neovim at it.") }
@@ -278,7 +278,7 @@ is what `-c key=value` expects.
 Defaults shown:
 
 ```lua
-require("herdr-sidekick").setup({
+require("rex-sidekick").setup({
   tools = {
     -- Keyed by the agent's executable. `cmd` is extra CLI args for it (or a
     -- function returning them), not the binary name; `name` labels its pane.
@@ -313,7 +313,7 @@ names. Rex knows terminals rather than agents, so:
   and reports a status to Rex (Claude Code does), or has run for a while
   without one.
 - Text over several lines is sent as a paste.
-- `herdr-sidekick-show` finds its pane by `$REX_BLOCK`, which a pane keeps
+- `rex-sidekick-show` finds its pane by `$REX_BLOCK`, which a pane keeps
   wherever it moves.
 
 ## Status

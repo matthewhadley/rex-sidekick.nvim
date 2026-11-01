@@ -1,5 +1,5 @@
 -- Run from the repository root:
--- NVIM_LOG_FILE=/tmp/herdr-sidekick-test.log nvim --headless -u NONE -i NONE -l tests/regression.lua
+-- NVIM_LOG_FILE=/tmp/rex-sidekick-test.log nvim --headless -u NONE -i NONE -l tests/regression.lua
 vim.opt.rtp:prepend(vim.fn.getcwd())
 -- Keeps show.lua's registry out of the real ~/.local/state.
 vim.env.XDG_STATE_HOME = vim.fn.tempname()
@@ -29,7 +29,7 @@ local function reset()
   for _, win in ipairs(vim.api.nvim_list_wins()) do
     if vim.api.nvim_win_get_config(win).relative ~= '' then vim.api.nvim_win_close(win, true) end
   end
-  for _, module in ipairs({'herdr-sidekick', 'herdr-sidekick.annotate', 'herdr-sidekick.rex', 'herdr-sidekick.show'}) do
+  for _, module in ipairs({'rex-sidekick', 'rex-sidekick.annotate', 'rex-sidekick.rex', 'rex-sidekick.show'}) do
     package.loaded[module] = nil
   end
   calls, pending, notices, fail, sessions = {}, nil, {}, nil, {}
@@ -47,13 +47,13 @@ local function reset()
       return {code=failed and 1 or 0, stdout='', stderr=failed and 'no pane block:x' or ''}
     end}
   end
-  R = require('herdr-sidekick.rex')
+  R = require('rex-sidekick.rex')
   R.list_agents = function() return agents end
   R.list_sessions = function() return sessions end
   R.current_block = function() return {block_id='nvim', window_id='own', session_id='ws'} end
   R.focus = function() return true end
-  M = require('herdr-sidekick')
-  A = require('herdr-sidekick.annotate')
+  M = require('rex-sidekick')
+  A = require('rex-sidekick.annotate')
   M.setup({submit_delay_ms=0})
   source = vim.api.nvim_create_buf(true, false)
   vim.api.nvim_set_current_buf(source)
@@ -412,7 +412,7 @@ test('list preview highlights exactly the annotated columns', function()
   vim.api.nvim_buf_set_lines(source, 0, -1, false, {'alpha beta'})
   add({1, 1, start_col=6, end_col=10})
   A.list()
-  local preview_ns = vim.api.nvim_get_namespaces()['herdr_sidekick_annotate_preview']
+  local preview_ns = vim.api.nvim_get_namespaces()['rex_sidekick_annotate_preview']
   local marks = vim.api.nvim_buf_get_extmarks(source, preview_ns, 0, -1, {details=true})
   eq(#marks, 1)
   eq({marks[1][2], marks[1][3], marks[1][4].end_row, marks[1][4].end_col}, {0, 6, 0, 10})
@@ -423,7 +423,7 @@ end)
 test('whole-line annotations still preview whole lines', function()
   add({2, 3})
   A.list()
-  local preview_ns = vim.api.nvim_get_namespaces()['herdr_sidekick_annotate_preview']
+  local preview_ns = vim.api.nvim_get_namespaces()['rex_sidekick_annotate_preview']
   local marks = vim.api.nvim_buf_get_extmarks(source, preview_ns, 0, -1, {details=true})
   eq({marks[1][2], marks[1][3], marks[1][4].end_row, marks[1][4].end_col}, {1, 0, 3, 0})
   eq(marks[1][4].hl_eol, true)
@@ -431,14 +431,14 @@ test('whole-line annotations still preview whole lines', function()
 end)
 
 test('show publishes stops, steps through them and clears', function()
-  local S = require('herdr-sidekick.show')
+  local S = require('rex-sidekick.show')
   local file = vim.api.nvim_buf_get_name(source)
   local reply = vim.json.decode(S.rpc(vim.json.encode({refs={
     {file=file, line=2, end_line=3, note="it's \"quoted\""},
     {file=file, line=99},
   }})))
   eq({reply.ok, reply.index, reply.total}, {true, 1, 2})
-  local show_ns = vim.api.nvim_get_namespaces()['herdr_sidekick_show']
+  local show_ns = vim.api.nvim_get_namespaces()['rex_sidekick_show']
   local marks = vim.api.nvim_buf_get_extmarks(source, show_ns, 0, -1, {details=true})
   eq(#marks, 3)  -- two tinted lines plus the note
   eq(vim.api.nvim_win_get_cursor(0), {2, 0})
@@ -454,7 +454,7 @@ test('show publishes stops, steps through them and clears', function()
 end)
 
 test('show floats a clickable bar near the bottom of the window', function()
-  local S = require('herdr-sidekick.show')
+  local S = require('rex-sidekick.show')
   local file = vim.api.nvim_buf_get_name(source)
   S.show({{file=file, line=1}, {file=file, line=2}})
   local host = vim.api.nvim_get_current_win()
@@ -487,18 +487,18 @@ test('show floats a clickable bar near the bottom of the window', function()
 end)
 
 test('assigning a default registers this Neovim for the show script', function()
-  local S = require('herdr-sidekick.show')
+  local S = require('rex-sidekick.show')
   M.assign_default_agent()  -- one candidate, so no picker
   eq(vim.fn.readfile(S.registry_file('agent1')), {vim.v.servername})
   M.send_show_instructions()
   local text = sent(1).text
   contains(text, 'For the rest of this session: ')
-  contains(text, 'bin/herdr-sidekick-show')
+  contains(text, 'bin/rex-sidekick-show')
   assert(not text:find(vim.v.servername, 1, true), 'socket leaked into the instructions')
 end)
 
 test('registering prunes entries whose Neovim is gone', function()
-  local S = require('herdr-sidekick.show')
+  local S = require('rex-sidekick.show')
   local dir = vim.fs.dirname(S.registry_file('x'))
   vim.fn.mkdir(dir, 'p')
   local live = vim.fn.tempname()
@@ -513,23 +513,23 @@ test('registering prunes entries whose Neovim is gone', function()
 end)
 
 test('install_skill links the skill, repoints its own links, spares the rest', function()
-  local root, source = vim.fn.tempname(), vim.fn.getcwd() .. '/skills/herdr-sidekick-show'
+  local root, source = vim.fn.tempname(), vim.fn.getcwd() .. '/skills/rex-sidekick-show'
   local fresh, stale, foreign = root .. '/fresh', root .. '/stale', root .. '/foreign'
   vim.fn.mkdir(stale, 'p')
-  vim.uv.fs_symlink('/old/checkout/skills/herdr-sidekick-show', stale .. '/herdr-sidekick-show')
-  vim.fn.mkdir(foreign .. '/herdr-sidekick-show', 'p')  -- a real directory, not ours
+  vim.uv.fs_symlink('/old/checkout/skills/rex-sidekick-show', stale .. '/rex-sidekick-show')
+  vim.fn.mkdir(foreign .. '/rex-sidekick-show', 'p')  -- a real directory, not ours
   M.setup({install_skill = {fresh, stale, foreign}})
-  eq(vim.uv.fs_readlink(fresh .. '/herdr-sidekick-show'), source)
-  eq(vim.uv.fs_readlink(stale .. '/herdr-sidekick-show'), source)
-  eq(vim.uv.fs_lstat(foreign .. '/herdr-sidekick-show').type, 'directory')
+  eq(vim.uv.fs_readlink(fresh .. '/rex-sidekick-show'), source)
+  eq(vim.uv.fs_readlink(stale .. '/rex-sidekick-show'), source)
+  eq(vim.uv.fs_lstat(foreign .. '/rex-sidekick-show').type, 'directory')
   contains(notices[#notices], 'not replacing')
   M.install_skill(fresh)  -- idempotent
-  eq(vim.uv.fs_readlink(fresh .. '/herdr-sidekick-show'), source)
-  eq(vim.fn.filereadable(fresh .. '/herdr-sidekick-show/scripts/herdr-sidekick-show'), 1)
+  eq(vim.uv.fs_readlink(fresh .. '/rex-sidekick-show'), source)
+  eq(vim.fn.filereadable(fresh .. '/rex-sidekick-show/scripts/rex-sidekick-show'), 1)
 end)
 
 test('auto_assign_default takes the one agent in the next tab over', function()
-  local S = require('herdr-sidekick.show')
+  local S = require('rex-sidekick.show')
   -- This pane's tab comes first in its session, so "first other" skips it.
   sessions = {{session_id='ws', label='1', windows={{window_id='own', label='1'}, {window_id='other', label='2'}}}}
   os.remove(S.registry_file('agent1'))  -- earlier tests registered it too
@@ -549,8 +549,8 @@ local function rex_mock(answer)
     end}
   end
   -- Not the copy reset() mocked for the plugin's own tests.
-  package.loaded['herdr-sidekick.rex'] = nil
-  return seen, require('herdr-sidekick.rex')
+  package.loaded['rex-sidekick.rex'] = nil
+  return seen, require('rex-sidekick.rex')
 end
 local claude_pane = {session_id = 'session:s1', window_id = 'window:w1', block_id = 'block:01a1-5861',
   label = 'shell',

@@ -1,4 +1,4 @@
--- herdr-sidekick: drive a coding-agent CLI in a real Rex pane from Neovim,
+-- rex-sidekick: drive a coding-agent CLI in a real Rex pane from Neovim,
 -- with ability to send file/selection references and annotaions.
 --
 -- The agent runs in its own Rex pane rather than a Neovim `:terminal`,
@@ -36,9 +36,9 @@
 --
 -- Rex calls a tab a window and a pane a block; ids here carry Rex's names
 -- (window_id, block_id), and what the user reads says tab and pane.
-local Rex = require("herdr-sidekick.rex")
-local Annotate = require("herdr-sidekick.annotate")
-local Show = require("herdr-sidekick.show")
+local Rex = require("rex-sidekick.rex")
+local Annotate = require("rex-sidekick.annotate")
+local Show = require("rex-sidekick.show")
 
 local M = {}
 
@@ -61,7 +61,7 @@ local auto_assign_default
 -- theme otherwise. Names are shared, global vim state -- annotate.lua's
 -- floats reference them by string with no need to require this module.
 local function define_float_highlights()
-  for base, ours in pairs({ FloatTitle = "HerdrSidekickFloatTitle", FloatFooter = "HerdrSidekickFloatFooter" }) do
+  for base, ours in pairs({ FloatTitle = "RexSidekickFloatTitle", FloatFooter = "RexSidekickFloatFooter" }) do
     local resolved = vim.api.nvim_get_hl(0, { name = base, link = false })
     vim.api.nvim_set_hl(0, ours, vim.tbl_extend("force", resolved, { bold = false }))
   end
@@ -70,15 +70,15 @@ define_float_highlights()
 -- Otherwise a runtime `:colorscheme` change would leave these stale.
 vim.api.nvim_create_autocmd("ColorScheme", { callback = define_float_highlights })
 
----@class herdr-sidekick.Tool
+---@class rex-sidekick.Tool
 ---@field cmd? string[]|fun(): string[] extra CLI args for the agent (e.g. `{ "--continue" }`), or a
 ---function returning them, evaluated at start time (for args built from live editor state, e.g. the
 ---current buffer). NOT the executable.
 ---@field name? string label for the agent's pane, shown in pickers; defaults to the tool key
 
----@class herdr-sidekick.Opts
+---@class rex-sidekick.Opts
 local defaults = {
-  ---@type table<string, herdr-sidekick.Tool>
+  ---@type table<string, rex-sidekick.Tool>
   -- Keyed by the agent's executable, which is typed into the new pane's
   -- shell -- `cmd` is extra args for it, not the binary name again. Only the
   -- kinds rex.lua recognises by their running program (claude, codex,
@@ -108,7 +108,7 @@ local defaults = {
   -- startup rather than just being read later, so it's opt-in.
   auto_assign_default = false,
   -- Agent skills directories (e.g. "~/.claude/skills") to link the
-  -- herdr-sidekick-show skill into at setup(). Off by default for the same
+  -- rex-sidekick-show skill into at setup(). Off by default for the same
   -- reason: it writes outside Neovim's own directories.
   ---@type string|string[]|false
   install_skill = false,
@@ -116,9 +116,9 @@ local defaults = {
 
 M.opts = vim.deepcopy(defaults)
 
-local SKILL = "herdr-sidekick-show"
+local SKILL = "rex-sidekick-show"
 
----Symlink skills/herdr-sidekick-show into each directory, so the skill
+---Symlink skills/rex-sidekick-show into each directory, so the skill
 ---follows this checkout as it updates. A link left by another copy of the
 ---plugin is repointed at this one; anything else already at that name is
 ---left alone.
@@ -130,7 +130,7 @@ function M.install_skill(dirs)
     local stat = vim.uv.fs_lstat(target)
     local link = stat and stat.type == "link" and vim.uv.fs_readlink(target)
     if stat and not (link and link:match("/skills/" .. vim.pesc(SKILL) .. "$")) then
-      vim.notify("herdr-sidekick: not replacing " .. target .. ", which it didn't create", vim.log.levels.WARN)
+      vim.notify("rex-sidekick: not replacing " .. target .. ", which it didn't create", vim.log.levels.WARN)
     elseif link ~= source then
       if link then
         os.remove(target)
@@ -138,13 +138,13 @@ function M.install_skill(dirs)
       vim.fn.mkdir(vim.fs.dirname(target), "p")
       local ok, err = vim.uv.fs_symlink(source, target)
       if not ok then
-        vim.notify("herdr-sidekick: could not link " .. target .. ": " .. err, vim.log.levels.WARN)
+        vim.notify("rex-sidekick: could not link " .. target .. ": " .. err, vim.log.levels.WARN)
       end
     end
   end
 end
 
----@param opts? herdr-sidekick.Opts
+---@param opts? rex-sidekick.Opts
 function M.setup(opts)
   M.opts = vim.tbl_deep_extend("force", defaults, opts or {})
   if M.opts.install_skill then
@@ -162,7 +162,7 @@ end
 local function pick_kind()
   local kinds = vim.tbl_keys(M.opts.tools)
   if #kinds == 0 then
-    vim.notify("herdr-sidekick: no tools configured", vim.log.levels.ERROR)
+    vim.notify("rex-sidekick: no tools configured", vim.log.levels.ERROR)
     return nil
   end
   if #kinds == 1 then
@@ -187,7 +187,7 @@ local function resolve_current_pane(level)
   local pane, err = Rex.current_block()
   if not pane or not pane.window_id then
     if level then
-      vim.notify("herdr-sidekick: couldn't resolve current pane: " .. (err or "no window_id in response"), level)
+      vim.notify("rex-sidekick: couldn't resolve current pane: " .. (err or "no window_id in response"), level)
     end
     return nil
   end
@@ -231,7 +231,7 @@ end
 local function pick_default_agent(on_done)
   local candidates = Rex.list_agents()
   if #candidates == 0 then
-    vim.notify("herdr-sidekick: no agents running to assign as default", vim.log.levels.WARN)
+    vim.notify("rex-sidekick: no agents running to assign as default", vim.log.levels.WARN)
     if on_done then
       on_done(nil)
     end
@@ -239,7 +239,7 @@ local function pick_default_agent(on_done)
   end
   if #candidates == 1 then
     set_default_agent(candidates[1])
-    vim.notify("herdr-sidekick: default agent set", vim.log.levels.INFO)
+    vim.notify("rex-sidekick: default agent set", vim.log.levels.INFO)
     if on_done then
       on_done(default_agent)
     end
@@ -428,7 +428,7 @@ function M.start(cwd, kind, on_ready, on_cancel)
   cwd = cwd or vim.fn.getcwd()
   local tool = M.opts.tools[kind]
   if not tool then
-    vim.notify("herdr-sidekick: unknown tool `" .. tostring(kind) .. "`", vim.log.levels.ERROR)
+    vim.notify("rex-sidekick: unknown tool `" .. tostring(kind) .. "`", vim.log.levels.ERROR)
     if on_cancel then on_cancel() end
     return
   end
@@ -442,7 +442,7 @@ function M.start(cwd, kind, on_ready, on_cancel)
     cwd = cwd,
   })
   if not pane or not pane.block_id then
-    vim.notify("herdr-sidekick: pane split failed: " .. (split_err or "no block_id in response"),
+    vim.notify("rex-sidekick: pane split failed: " .. (split_err or "no block_id in response"),
       vim.log.levels.ERROR)
     if on_cancel then on_cancel() end
     return
@@ -457,14 +457,14 @@ function M.start(cwd, kind, on_ready, on_cancel)
   -- kind, never by this.
   local ok, start_err = Rex.start_agent(pane.block_id, kind, cmd, tool.name or kind)
   if not ok then
-    vim.notify("herdr-sidekick: agent start failed: " .. (start_err or "?"), vim.log.levels.ERROR)
+    vim.notify("rex-sidekick: agent start failed: " .. (start_err or "?"), vim.log.levels.ERROR)
     if on_cancel then on_cancel() end
     return
   end
 
   local focus_ok, focus_err = Rex.focus(pane.block_id)
   if not focus_ok then
-    vim.notify("herdr-sidekick: focus failed: " .. (focus_err or "?"), vim.log.levels.WARN)
+    vim.notify("rex-sidekick: focus failed: " .. (focus_err or "?"), vim.log.levels.WARN)
   end
   if on_ready then
     -- An agent can report itself before its input handler has settled; a
@@ -501,7 +501,7 @@ function M.start_sidekick_agent_pane(opts)
       end
     end
     if not found then
-      vim.notify("herdr-sidekick: agent is no longer running", vim.log.levels.WARN)
+      vim.notify("rex-sidekick: agent is no longer running", vim.log.levels.WARN)
       if opts.on_cancel then opts.on_cancel() end
       return
     end
@@ -519,7 +519,7 @@ function M.start_sidekick_agent_pane(opts)
   resolve_tab_agent(pane.window_id, opts.kind, function(agent)
     local focus_ok, focus_err = Rex.focus(agent.block_id)
     if not focus_ok then
-      vim.notify("herdr-sidekick: focus failed: " .. (focus_err or "?"), vim.log.levels.WARN)
+      vim.notify("rex-sidekick: focus failed: " .. (focus_err or "?"), vim.log.levels.WARN)
     end
     on_ready(agent.block_id)
   end, function()
@@ -592,7 +592,7 @@ end
 ---selection of part of a line). Mirrors the {file}/{line} style: the agent
 ---reads the file itself rather than getting the buffer pasted into its
 ---input.
----@param range? herdr-sidekick.Range
+---@param range? rex-sidekick.Range
 ---@param full? boolean absolute path instead of cwd-relative -- needed when
 ---the receiving agent isn't running in this cwd, since a relative path would
 ---resolve against the wrong project.
@@ -663,12 +663,12 @@ end
 ---A single line covered end to end keeps its columns, though it too is a
 ---whole line: with the mouse there is no way to tell that selection from a
 ---partial one, since a press anywhere right of the last character clamps to
----it -- dragging from the middle of a short line (`# herdr-sidekick`, and
----the middle of an 80-column *window* is well past its 16th column) back to
+---it -- dragging from the middle of a short line (`# rex-sidekick.nvim`, and
+---the middle of an 80-column *window* is well past its 19th column) back to
 ---the start reported a bare `path:1-1` for a selection that had been drawn
 ---over columns. `V` still gets the plain form, which is the deliberate way
 ---to ask for it.
----@return herdr-sidekick.Range?
+---@return rex-sidekick.Range?
 local function selection_range()
   local mode = vim.fn.mode()
   if mode ~= "v" and mode ~= "V" and mode ~= "\22" then
@@ -771,7 +771,7 @@ end
 ---the full agent record (not just a block_id) since that decision needs its
 ---`window_id`.
 ---@param agent table full agent record, as from Rex.list_agents()
----@param opts? { text?: string, range?: herdr-sidekick.Range, submit?: boolean, full_path?: boolean }
+---@param opts? { text?: string, range?: rex-sidekick.Range, submit?: boolean, full_path?: boolean }
 ---@param own_window_id? string this Neovim pane's own window_id, when a caller
 ---(send_to_agent()) has already resolved it -- e.g. to filter candidates --
 ---so it's reused here instead of a second Rex.current_block() round-trip
@@ -793,14 +793,14 @@ local function send_to_pane(agent, opts, own_window_id)
   end
   local ok, err = Rex.send_text(agent.block_id, text)
   if not ok then
-    vim.notify("herdr-sidekick: send failed: " .. (err or "?"), vim.log.levels.ERROR)
+    vim.notify("rex-sidekick: send failed: " .. (err or "?"), vim.log.levels.ERROR)
     return false
   end
   if opts.submit then
     vim.wait(M.opts.submit_delay_ms)
     ok, err = Rex.submit(agent.block_id)
     if not ok then
-      vim.notify("herdr-sidekick: submit failed (text was pasted): " .. (err or "?"), vim.log.levels.ERROR)
+      vim.notify("rex-sidekick: submit failed (text was pasted): " .. (err or "?"), vim.log.levels.ERROR)
       return false
     end
   end
@@ -812,7 +812,7 @@ local function send_to_pane(agent, opts, own_window_id)
   if own_window_id == agent.window_id then
     local ok, focus_err = Rex.focus(agent.block_id)
     if not ok then
-      vim.notify("herdr-sidekick: focus failed: " .. (focus_err or "?"), vim.log.levels.WARN)
+      vim.notify("rex-sidekick: focus failed: " .. (focus_err or "?"), vim.log.levels.WARN)
     end
   end
   return true
@@ -832,7 +832,7 @@ end
 ---running, otherwise a chooser to start a new one (in this tab) or pick an
 ---existing one, whose result becomes the new default. Nothing is sent if
 ---that chooser is cancelled.
----@param opts? { text?: string|fun(agent: table): string?, range?: herdr-sidekick.Range, submit?: boolean, kind?: string, full_path?: boolean, on_sent?: fun(), on_cancel?: fun() }
+---@param opts? { text?: string|fun(agent: table): string?, range?: rex-sidekick.Range, submit?: boolean, kind?: string, full_path?: boolean, on_sent?: fun(), on_cancel?: fun() }
 function M.send(opts)
   opts = prepare_send_opts(opts)
   resolve_default_agent(opts.kind, function(agent)
@@ -868,7 +868,7 @@ end
 ---need to tell a completed send apart from a cancelled picker -- the picker
 ---is async, so a caller that closes its own UI before calling this can't
 ---otherwise distinguish "sent" from "cancelled" to react differently.
----@param opts? { text?: string|fun(agent: table): string, range?: herdr-sidekick.Range, submit?: boolean, exclude_self?: boolean, full_path?: boolean, on_sent?: fun(), on_cancel?: fun() }
+---@param opts? { text?: string|fun(agent: table): string, range?: rex-sidekick.Range, submit?: boolean, exclude_self?: boolean, full_path?: boolean, on_sent?: fun(), on_cancel?: fun() }
 function M.send_to_agent(opts)
   opts = prepare_send_opts(opts)
   local exclude_self = opts.exclude_self
@@ -896,7 +896,7 @@ function M.send_to_agent(opts)
   end
 
   if #candidates == 0 then
-    vim.notify("herdr-sidekick: no other agents running", vim.log.levels.WARN)
+    vim.notify("rex-sidekick: no other agents running", vim.log.levels.WARN)
     if opts.on_cancel then
       opts.on_cancel()
     end
@@ -1038,9 +1038,9 @@ function M.prompt(opts)
     col = 0,
     style = "minimal",
     border = "rounded",
-    title = { { " Agent Prompt ", "HerdrSidekickFloatTitle" } },
+    title = { { " Agent Prompt ", "RexSidekickFloatTitle" } },
     title_pos = "center",
-    footer = { { " [<CR>] Send · [<C-t>] To Other Agent · [<Esc>] Cancel ", "HerdrSidekickFloatFooter" } },
+    footer = { { " [<CR>] Send · [<C-t>] To Other Agent · [<Esc>] Cancel ", "RexSidekickFloatFooter" } },
     footer_pos = "center",
   })
   -- linebreak wraps at word boundaries rather than mid-word (plain `wrap`
@@ -1166,7 +1166,7 @@ end
 function M.send_annotations(opts)
   opts = opts or {}
   if Annotate.is_empty() then
-    vim.notify("herdr-sidekick: no annotations to send", vim.log.levels.WARN)
+    vim.notify("rex-sidekick: no annotations to send", vim.log.levels.WARN)
     return
   end
   M.send({
@@ -1191,7 +1191,7 @@ end
 function M.send_annotations_to_agent(opts)
   opts = opts or {}
   if Annotate.is_empty() then
-    vim.notify("herdr-sidekick: no annotations to send", vim.log.levels.WARN)
+    vim.notify("rex-sidekick: no annotations to send", vim.log.levels.WARN)
     return
   end
   M.send_to_agent({
@@ -1249,7 +1249,7 @@ end
 ---@param what string
 local function copy_to_clipboard(text, what)
   vim.fn.setreg("+", text)
-  vim.notify("herdr-sidekick: copied " .. what .. " to the clipboard", vim.log.levels.INFO)
+  vim.notify("rex-sidekick: copied " .. what .. " to the clipboard", vim.log.levels.INFO)
 end
 
 ---Copy every pending annotation to the clipboard, in the same form a batch
@@ -1260,7 +1260,7 @@ function M.copy_annotations(opts)
   opts = opts or {}
   local text = Annotate.render(false)
   if not text then
-    vim.notify("herdr-sidekick: no annotations to copy", vim.log.levels.WARN)
+    vim.notify("rex-sidekick: no annotations to copy", vim.log.levels.WARN)
     return
   end
   copy_to_clipboard(text, "annotations")
@@ -1309,12 +1309,12 @@ end
 ---Neovim session -- the socket is looked up per call, never included -- so
 ---an agent that saw it once keeps working across Neovim restarts.
 ---
----The body of skills/herdr-sidekick-show/SKILL.md, so the skill and the
+---The body of skills/rex-sidekick-show/SKILL.md, so the skill and the
 ---system-prompt route can't drift apart. The skill names the script relative
 ---to its own directory; here it becomes an absolute path.
 ---@return string
 function M.show_instructions()
-  local lines = vim.fn.readfile(plugin_root .. "/skills/herdr-sidekick-show/SKILL.md")
+  local lines = vim.fn.readfile(plugin_root .. "/skills/rex-sidekick-show/SKILL.md")
   -- Drop the frontmatter: everything up to the second `---`.
   local body, fences = {}, 0
   for _, line in ipairs(lines) do
@@ -1324,9 +1324,9 @@ function M.show_instructions()
       fences = fences + 1
     end
   end
-  local cmd = vim.fn.shellescape(plugin_root .. "/bin/herdr-sidekick-show")
+  local cmd = vim.fn.shellescape(plugin_root .. "/bin/rex-sidekick-show")
   local text = vim.trim(table.concat(body, "\n"))
-  return (text:gsub("scripts/herdr%-sidekick%-show", function()
+  return (text:gsub("scripts/rex%-sidekick%-show", function()
     return cmd
   end))
 end

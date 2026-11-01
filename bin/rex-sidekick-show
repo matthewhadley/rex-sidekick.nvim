@@ -1,15 +1,15 @@
 #!/bin/sh
 # Point Neovim at code -- the agent's side of show.lua.
 #
-#   herdr-sidekick-show <<'JSON'           publish stops, jump to the first
+#   rex-sidekick-show <<'JSON'           publish stops, jump to the first
 #   {"refs": [{"file": "/abs/path", "line": 10, "end_line": 20, "note": "why"}]}
 #   JSON
-#   herdr-sidekick-show next|prev|clear|status
-#   herdr-sidekick-show focus N
+#   rex-sidekick-show next|prev|clear|status
+#   rex-sidekick-show focus N
 #
 # Which Neovim: the one that registered itself for the Rex pane this runs in,
 # $REX_BLOCK, which a pane keeps wherever it moves (see show.lua's register()).
-# $HERDR_SIDEKICK_NVIM, a socket path, overrides that.
+# $REX_SIDEKICK_NVIM, a socket path, overrides that.
 #
 # The request goes through a temp file rather than onto the command line, so
 # nothing in it needs escaping for vimscript inside shell. Prints show.lua's
@@ -17,21 +17,21 @@
 set -eu
 
 fail() {
-  echo "herdr-sidekick-show: $*" >&2
+  echo "rex-sidekick-show: $*" >&2
   exit 1
 }
 
-server=${HERDR_SIDEKICK_NVIM:-}
+server=${REX_SIDEKICK_NVIM:-}
 if [ -z "$server" ]; then
   pane=${REX_BLOCK:-}
   [ -n "$pane" ] || fail "not running in a Rex pane"
   # Same name as show.lua's registry_file().
-  file="${XDG_STATE_HOME:-$HOME/.local/state}/herdr-sidekick/servers/$(printf %s "$pane" | tr -c 'A-Za-z0-9_.-' '_')"
-  [ -r "$file" ] || fail "no Neovim has this agent ($pane) as its herdr-sidekick default; ask the user to assign it from Neovim"
+  file="${XDG_STATE_HOME:-$HOME/.local/state}/rex-sidekick/servers/$(printf %s "$pane" | tr -c 'A-Za-z0-9_.-' '_')"
+  [ -r "$file" ] || fail "no Neovim has this agent ($pane) as its rex-sidekick default; ask the user to assign it from Neovim"
   server=$(cat "$file")
 fi
 
-request=$(mktemp "${TMPDIR:-/tmp}/herdr-sidekick-show.XXXXXX")
+request=$(mktemp "${TMPDIR:-/tmp}/rex-sidekick-show.XXXXXX")
 case "${1:-}" in
   "") cat >"$request" ;;
   focus) printf '{"action":"focus","index":%d}\n' "${2:?focus needs an index}" >"$request" ;;
@@ -43,7 +43,7 @@ case "${1:-}" in
 esac
 
 # rpc_file() deletes the file itself; this only covers a failed connection.
-nvim --server "$server" --remote-expr "v:lua.require'herdr-sidekick.show'.rpc_file('$request')" || {
+nvim --server "$server" --remote-expr "v:lua.require'rex-sidekick.show'.rpc_file('$request')" || {
   rm -f "$request"
   fail "could not reach Neovim at $server; it may have exited -- ask the user to assign this agent from Neovim again"
 }

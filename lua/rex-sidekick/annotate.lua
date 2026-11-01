@@ -1,22 +1,22 @@
--- herdr-sidekick.annotate: build up per-line/range comments as you read
+-- rex-sidekick.annotate: build up per-line/range comments as you read
 -- through code, then batch-send all of them to the agent in one shot.
 --
 -- A small floating box per annotation, a gutter sign so you can see what's
 -- marked (the comment text itself only shows in the list view or the live
 -- preview highlight, not written inline into the buffer), and re-annotating
 -- an already-annotated spot edits it in place rather than stacking a
--- duplicate. Wired into herdr-sidekick's own send()/send_to_agent() for the
+-- duplicate. Wired into rex-sidekick's own send()/send_to_agent() for the
 -- batch step.
 --
 -- Pure UI + storage: this module knows nothing about Rex or agents.
 -- init.lua's M.annotate()/M.annotation_list()/M.send_annotations*() do that
 -- wiring (and the list view's own <C-s>/<C-t> keymaps below reach back into
--- it via a lazy `require("herdr-sidekick")` inside the callback -- safe
+-- it via a lazy `require("rex-sidekick")` inside the callback -- safe
 -- because it only runs on a later keypress, well after both modules have
 -- finished loading, unlike a require at this file's top level would be).
 local M = {}
 
-local ns = vim.api.nvim_create_namespace("herdr_sidekick_annotate")
+local ns = vim.api.nvim_create_namespace("rex_sidekick_annotate")
 
 -- list()'s live preview highlight, in its own namespace (kept separate from
 -- ns's persistent per-annotation extmarks so clearing one never touches the
@@ -24,8 +24,8 @@ local ns = vim.api.nvim_create_namespace("herdr_sidekick_annotate")
 -- init.lua's FloatTitle/FloatFooter handling): there's no attribute to strip
 -- here, so following "Visual" as the colorscheme changes needs no
 -- ColorScheme autocmd of its own.
-local preview_ns = vim.api.nvim_create_namespace("herdr_sidekick_annotate_preview")
-vim.api.nvim_set_hl(0, "HerdrSidekickAnnotatePreview", { link = "Visual", default = true })
+local preview_ns = vim.api.nvim_create_namespace("rex_sidekick_annotate_preview")
+vim.api.nvim_set_hl(0, "RexSidekickAnnotatePreview", { link = "Visual", default = true })
 
 -- list()'s dimmed reference text (`path:` plus format_range()'s suffix), in
 -- its own namespace so refresh() can clear and reapply it independently of
@@ -33,8 +33,8 @@ vim.api.nvim_set_hl(0, "HerdrSidekickAnnotatePreview", { link = "Visual", defaul
 -- effectively every colorscheme) rather than a copied+edited table: nothing
 -- here needs to strip an attribute, just follow the theme, same reasoning as
 -- the preview highlight above.
-local list_ref_ns = vim.api.nvim_create_namespace("herdr_sidekick_annotate_list_ref")
-vim.api.nvim_set_hl(0, "HerdrSidekickAnnotateRef", { link = "Comment", default = true })
+local list_ref_ns = vim.api.nvim_create_namespace("rex_sidekick_annotate_list_ref")
+vim.api.nvim_set_hl(0, "RexSidekickAnnotateRef", { link = "Comment", default = true })
 
 ---A line range, optionally narrowed to exact columns. Without them it
 ---covers whole lines, which is what a linewise selection or a bare cursor
@@ -43,7 +43,7 @@ vim.api.nvim_set_hl(0, "HerdrSidekickAnnotateRef", { link = "Comment", default =
 ---inclusive and `end_col` exclusive -- extmark conventions, since that is
 ---what every consumer here ultimately hands them to. They are always set or
 ---unset together.
----@class herdr-sidekick.Range
+---@class rex-sidekick.Range
 ---@field [1] integer 1-indexed start line
 ---@field [2] integer 1-indexed end line
 ---@field start_col? integer
@@ -57,7 +57,7 @@ vim.api.nvim_set_hl(0, "HerdrSidekickAnnotateRef", { link = "Comment", default =
 ---an editor reports a column, and how `col()` would have reported the ones
 ---this range was built from -- rather than in the 0-indexed half-open form
 ---they're stored in.
----@param range herdr-sidekick.Range
+---@param range rex-sidekick.Range
 ---@return string
 function M.format_range(range)
   if range.start_col and range.end_col then
@@ -66,7 +66,7 @@ function M.format_range(range)
   return string.format("%d-%d", range[1], range[2])
 end
 
----@class herdr-sidekick.Annotation
+---@class rex-sidekick.Annotation
 ---@field id integer
 ---@field bufnr integer
 ---@field file string absolute path, resolved when the annotation was made
@@ -77,7 +77,7 @@ end
 ---@field end_col integer? 0-indexed, exclusive
 ---@field text string
 
----@type herdr-sidekick.Annotation[]
+---@type rex-sidekick.Annotation[]
 local annotations = {}
 local next_id = 1
 
@@ -106,9 +106,9 @@ end
 ---An annotation's current range, following its extmark while the buffer is
 ---loaded (so edits above it keep the numbers correct); falls back to the
 ---range captured at its last edit once the buffer's gone.
----@param a herdr-sidekick.Annotation
+---@param a rex-sidekick.Annotation
 ---@param target_bufnr? integer reopened buffer to use for bounds checking
----@return herdr-sidekick.Range
+---@return rex-sidekick.Range
 local function current_range(a, target_bufnr)
   local start_line, end_line = a.start_line, a.end_line
   local start_col, end_col = a.start_col, a.end_col
@@ -162,7 +162,7 @@ end
 ---anywhere annotations are shown or sent as a set (M.render(), the list
 ---view); a fresh copy each call, since current_range() reflects live
 ---extmark positions that can shift between calls.
----@return herdr-sidekick.Annotation[]
+---@return rex-sidekick.Annotation[]
 local function sorted_annotations()
   local sorted = {}
   for _, a in ipairs(annotations) do
@@ -191,9 +191,9 @@ end
 ---annotation and moving an edited one onto a different buffer (the file was
 ---closed and reopened since), rather than branching update-in-place logic
 ---for the common case.
----@param a herdr-sidekick.Annotation
+---@param a rex-sidekick.Annotation
 ---@param bufnr integer
----@param range herdr-sidekick.Range
+---@param range rex-sidekick.Range
 ---@param text string
 local function place_extmark(a, bufnr, range, text)
   if a.extmark_id and vim.api.nvim_buf_is_valid(a.bufnr) then
@@ -256,7 +256,7 @@ end
 ---handing to send()/send_to_agent(). `full` picks path/to/file.lua vs its
 ---full-path form, same meaning as reference()'s own `full` elsewhere in this
 ---plugin.
----@param a herdr-sidekick.Annotation
+---@param a rex-sidekick.Annotation
 ---@param full boolean
 ---@return string
 local function format_one(a, full)
@@ -337,9 +337,9 @@ local function open_dialog(initial_text, callback)
     col = 0,
     style = "minimal",
     border = "rounded",
-    title = { { " Annotation ", "HerdrSidekickFloatTitle" } },
+    title = { { " Annotation ", "RexSidekickFloatTitle" } },
     title_pos = "center",
-    footer = { { " [<CR>] Save · [<C-s>] Send · [<C-t>] To Other Agent · [<C-y>] Copy ", "HerdrSidekickFloatFooter" } },
+    footer = { { " [<CR>] Save · [<C-s>] Send · [<C-t>] To Other Agent · [<C-y>] Copy ", "RexSidekickFloatFooter" } },
     footer_pos = "center",
   })
   vim.wo[win].wrap = true
@@ -411,11 +411,11 @@ end
 ---box left empty removes an existing annotation (a "clear this" gesture); a
 ---new one just isn't created.
 ---@param bufnr integer
----@param range herdr-sidekick.Range
+---@param range rex-sidekick.Range
 function M.add(bufnr, range)
   local path = vim.api.nvim_buf_get_name(bufnr)
   if path == "" then
-    vim.notify("herdr-sidekick: can't annotate an unnamed buffer", vim.log.levels.WARN)
+    vim.notify("rex-sidekick: can't annotate an unnamed buffer", vim.log.levels.WARN)
     return
   end
 
@@ -458,11 +458,11 @@ function M.add(bufnr, range)
     -- this only runs on a later keypress, well after both modules have
     -- finished loading, unlike a require at this file's top level would be.
     if action == "send" then
-      require("herdr-sidekick").send_annotation(a.id)
+      require("rex-sidekick").send_annotation(a.id)
     elseif action == "send_other" then
-      require("herdr-sidekick").send_annotation_to_agent(a.id)
+      require("rex-sidekick").send_annotation_to_agent(a.id)
     elseif action == "copy" then
-      require("herdr-sidekick").copy_annotation(a.id)
+      require("rex-sidekick").copy_annotation(a.id)
     end
   end)
 end
@@ -490,7 +490,7 @@ end
 ---not advertised, but always available).
 function M.list()
   if #annotations == 0 then
-    vim.notify("herdr-sidekick: no annotations", vim.log.levels.INFO)
+    vim.notify("rex-sidekick: no annotations", vim.log.levels.INFO)
     return
   end
 
@@ -593,7 +593,7 @@ function M.list()
   local function apply_ref_highlights()
     vim.api.nvim_buf_clear_namespace(buf, list_ref_ns, 0, -1)
     for _, spec in ipairs(ref_highlights) do
-      vim.api.nvim_buf_add_highlight(buf, list_ref_ns, "HerdrSidekickAnnotateRef", spec.row, 0, spec.end_col)
+      vim.api.nvim_buf_add_highlight(buf, list_ref_ns, "RexSidekickAnnotateRef", spec.row, 0, spec.end_col)
     end
   end
 
@@ -624,9 +624,9 @@ function M.list()
     col = col,
     style = "minimal",
     border = "rounded",
-    title = { { " Annotations ", "HerdrSidekickFloatTitle" } },
+    title = { { " Annotations ", "RexSidekickFloatTitle" } },
     title_pos = "center",
-    footer = { { " [d] Delete · [<C-s>] Send · [<C-t>] To Other Agent · [<C-y>] Copy ", "HerdrSidekickFloatFooter" } },
+    footer = { { " [d] Delete · [<C-s>] Send · [<C-t>] To Other Agent · [<C-y>] Copy ", "RexSidekickFloatFooter" } },
     footer_pos = "center",
   })
   vim.wo[win].cursorline = true
@@ -697,13 +697,13 @@ function M.list()
       vim.api.nvim_buf_set_extmark(target, preview_ns, r[1] - 1, r.start_col, {
         end_row = r[2] - 1,
         end_col = r.end_col,
-        hl_group = "HerdrSidekickAnnotatePreview",
+        hl_group = "RexSidekickAnnotatePreview",
       })
     else
       vim.api.nvim_buf_set_extmark(target, preview_ns, r[1] - 1, 0, {
         end_row = r[2],
         end_col = 0,
-        hl_group = "HerdrSidekickAnnotatePreview",
+        hl_group = "RexSidekickAnnotatePreview",
         hl_eol = true,
       })
     end
@@ -818,15 +818,15 @@ function M.list()
   -- prompt()'s <C-t>): closed only in on_sent, so cancelling the picker
   -- leaves the list intact with everything still pending.
   vim.keymap.set("n", "<C-s>", function()
-    require("herdr-sidekick").send_annotations({ on_sent = close })
+    require("rex-sidekick").send_annotations({ on_sent = close })
   end, map_opts)
 
   vim.keymap.set("n", "<C-t>", function()
-    require("herdr-sidekick").send_annotations_to_agent({ on_sent = close })
+    require("rex-sidekick").send_annotations_to_agent({ on_sent = close })
   end, map_opts)
 
   vim.keymap.set("n", "<C-y>", function()
-    require("herdr-sidekick").copy_annotations({ on_copied = close })
+    require("rex-sidekick").copy_annotations({ on_copied = close })
   end, map_opts)
 end
 

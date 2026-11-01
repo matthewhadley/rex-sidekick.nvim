@@ -1,11 +1,11 @@
--- herdr-sidekick.show: the reverse of send() -- the agent points Neovim at
+-- rex-sidekick.show: the reverse of send() -- the agent points Neovim at
 -- code. It publishes a list of stops (file, line range, optional note);
 -- Neovim jumps to the first, tints its lines and draws the note as virtual
 -- lines beside them, and ]r/[r-style keymaps -- or the clickable bar floated
 -- near the bottom of the window -- step through the rest.
 --
 -- The agent reaches this over Neovim's own RPC socket, through
--- bin/herdr-sidekick-show, which writes the request to a temp file and calls
+-- bin/rex-sidekick-show, which writes the request to a temp file and calls
 -- rpc_file() with `nvim --server --remote-expr`. The file hop exists purely
 -- so a note containing quotes never has to survive vimscript-inside-shell
 -- escaping.
@@ -20,8 +20,8 @@
 -- or agents.
 local M = {}
 
-local ns = vim.api.nvim_create_namespace("herdr_sidekick_show")
-local augroup = vim.api.nvim_create_augroup("HerdrSidekickShow", { clear = true })
+local ns = vim.api.nvim_create_namespace("rex_sidekick_show")
+local augroup = vim.api.nvim_create_augroup("RexSidekickShow", { clear = true })
 
 -- The note, its bar and the navigation bar share one pink by default, so
 -- the agent's words stand out from the code they sit in -- linked to Normal,
@@ -32,11 +32,11 @@ local augroup = vim.api.nvim_create_augroup("HerdrSidekickShow", { clear = true 
 local PINK = "#FF8FC7"
 
 local function define_highlights()
-  vim.api.nvim_set_hl(0, "HerdrSidekickShowRange", { link = "CursorLine", default = true })
-  vim.api.nvim_set_hl(0, "HerdrSidekickShowNote", { fg = PINK, default = true })
-  vim.api.nvim_set_hl(0, "HerdrSidekickShowBar", { fg = PINK, default = true })
+  vim.api.nvim_set_hl(0, "RexSidekickShowRange", { link = "CursorLine", default = true })
+  vim.api.nvim_set_hl(0, "RexSidekickShowNote", { fg = PINK, default = true })
+  vim.api.nvim_set_hl(0, "RexSidekickShowBar", { fg = PINK, default = true })
   local statusline = vim.api.nvim_get_hl(0, { name = "StatusLine", link = false })
-  vim.api.nvim_set_hl(0, "HerdrSidekickShowNav", { fg = PINK, bg = statusline.bg, bold = true, default = true })
+  vim.api.nvim_set_hl(0, "RexSidekickShowNav", { fg = PINK, bg = statusline.bg, bold = true, default = true })
 end
 define_highlights()
 vim.api.nvim_create_autocmd("ColorScheme", { group = augroup, callback = define_highlights })
@@ -45,13 +45,13 @@ local BAR = "▌ "
 local MAX_NOTE_LINES = 12
 local MIN_NOTE_WIDTH = 30
 
----@class herdr-sidekick.Stop
+---@class rex-sidekick.Stop
 ---@field file string absolute, or relative to Neovim's cwd
 ---@field line integer 1-indexed
 ---@field end_line? integer 1-indexed, inclusive; defaults to `line`
 ---@field note? string
 
----@type herdr-sidekick.Stop[]
+---@type rex-sidekick.Stop[]
 local stops = {}
 local index = 0
 -- Buffers carrying our extmarks, so clearing never has to walk every buffer.
@@ -101,7 +101,7 @@ local function render_note()
   end
   local virt_lines = {}
   for _, text in ipairs(wrap(note.text, note_width(note.buf))) do
-    table.insert(virt_lines, { { BAR, "HerdrSidekickShowBar" }, { text, "HerdrSidekickShowNote" } })
+    table.insert(virt_lines, { { BAR, "RexSidekickShowBar" }, { text, "RexSidekickShowNote" } })
   end
   note.id = vim.api.nvim_buf_set_extmark(note.buf, ns, note.row, 0, {
     id = note.id,
@@ -202,7 +202,7 @@ local function render_nav()
   config.style = "minimal"
   config.noautocmd = true
   nav.win = vim.api.nvim_open_win(nav.buf, false, config)
-  vim.wo[nav.win].winhighlight = "Normal:HerdrSidekickShowNav"
+  vim.wo[nav.win].winhighlight = "Normal:RexSidekickShowNav"
 end
 
 vim.api.nvim_create_autocmd({ "WinResized", "VimResized", "WinNew", "WinClosed" }, {
@@ -284,7 +284,7 @@ function M.focus(n)
 
   clear_marks()
   for row = from - 1, to - 1 do
-    vim.api.nvim_buf_set_extmark(buf, ns, row, 0, { line_hl_group = "HerdrSidekickShowRange" })
+    vim.api.nvim_buf_set_extmark(buf, ns, row, 0, { line_hl_group = "RexSidekickShowRange" })
   end
   marked[buf] = true
   if type(stop.note) == "string" and stop.note ~= "" then
@@ -308,7 +308,7 @@ function M.focus(n)
 end
 
 ---Publish stops and jump to one.
----@param refs herdr-sidekick.Stop[]
+---@param refs rex-sidekick.Stop[]
 ---@param opts? { mode?: "replace"|"append", focus?: integer|false }
 ---@return string? location of the focused stop
 function M.show(refs, opts)
@@ -333,7 +333,7 @@ end
 
 local function step(delta)
   if #stops == 0 then
-    vim.notify("herdr-sidekick: the agent hasn't shown anything", vim.log.levels.INFO)
+    vim.notify("rex-sidekick: the agent hasn't shown anything", vim.log.levels.INFO)
     return nil
   end
   return M.focus((index - 1 + delta) % #stops + 1)
@@ -354,7 +354,7 @@ function M.clear()
   stops, index = {}, 0
 end
 
----@return { index: integer, total: integer, stops: herdr-sidekick.Stop[] }
+---@return { index: integer, total: integer, stops: rex-sidekick.Stop[] }
 function M.status()
   return { index = index, total = #stops, stops = stops }
 end
@@ -398,7 +398,7 @@ function M.rpc(payload)
 end
 
 ---rpc() on the contents of a file, deleting it afterwards. What
----bin/herdr-sidekick-show calls.
+---bin/rex-sidekick-show calls.
 ---@param path string
 ---@return string
 function M.rpc_file(path)
@@ -411,8 +411,8 @@ function M.rpc_file(path)
 end
 
 -- Outside stdpath(), so the script finds it without knowing NVIM_APPNAME.
--- bin/herdr-sidekick-show builds the same path and the same file name.
-local registry = (vim.env.XDG_STATE_HOME or (vim.env.HOME .. "/.local/state")) .. "/herdr-sidekick/servers"
+-- bin/rex-sidekick-show builds the same path and the same file name.
+local registry = (vim.env.XDG_STATE_HOME or (vim.env.HOME .. "/.local/state")) .. "/rex-sidekick/servers"
 
 ---@param block_id string
 ---@return string
