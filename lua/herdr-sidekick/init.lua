@@ -1,30 +1,23 @@
--- herdr-sidekick: drive a coding-agent CLI in a real herdr pane from Neovim,
--- with ability to send file/selection references and annotaions. In Rex too:
--- what follows says herdr, and rex.lua answers the same questions in herdr's
--- terms (see mux.lua).
+-- herdr-sidekick: drive a coding-agent CLI in a real Rex pane from Neovim,
+-- with ability to send file/selection references and annotaions.
 --
--- The agent runs in its own herdr pane rather than a Neovim `:terminal`,
--- because herdr's agent tracking (annotate, catchup, memex, herdr-topbar,
--- `herdr agent list`) works by inspecting a *pane's* foreground process --
--- embedding the CLI inside nvim's terminal would make that process nvim,
--- never claude, so none of that tracking would see it. This plugin only
--- ever calls the herdr CLI as it actually is: `herdr agent start` requires
--- an existing `--pane` already at a shell prompt, plus `--kind`.
+-- The agent runs in its own Rex pane rather than a Neovim `:terminal`,
+-- because an agent is found by its pane's foreground program -- by this
+-- plugin (rex.lua) and by Rex's own agent status -- and inside Neovim's
+-- terminal that program would be nvim, never claude.
 --
 -- Two independent flows:
 --  - sidekick agent: start_sidekick_agent_pane()/send()/send_selection()/prompt()
---    target whichever agent(s) are running in the same herdr *tab* as this
+--    target whichever agent(s) are running in the same Rex *tab* as this
 --    Neovim pane -- always where `M.start` actually puts a freshly started
---    one, since `Herdr.split_pane` splits off the current pane. Resolved
---    live from `herdr agent list` on every call (via `herdr pane current`
---    for this tab_id); no session cache, so it's correct across a Neovim
---    restart or after panes open or close elsewhere. A tab with more than
---    one matching agent (e.g. both claude and codex started there) shows a
---    picker rather than guessing.
+--    one, since `Rex.split` splits off the current pane. Resolved live
+--    from Rex on every call; no session cache, so it's correct across a
+--    Neovim restart or after panes open or close elsewhere. A tab with more
+--    than one matching agent (e.g. both claude and codex started there) shows
+--    a picker rather than guessing.
 --  - "other" agent: send_to_agent()/send_selection_to_agent() target any
---    other running herdr agent (any agent NOT in this tab), picked from
---    `herdr agent list` -- for handing a selection to a session you didn't
---    start from here.
+--    other running agent (any agent NOT in this tab), in any Rex session --
+--    for handing a selection to a session you didn't start from here.
 --
 -- No passive buffer awareness: the only channel into a pane is pasting text
 -- (unsubmitted) or pressing Enter, so pushing an update on every BufEnter
@@ -34,16 +27,16 @@
 --
 -- A third flow sits on top of "sidekick"/"other" rather than beside them:
 -- annotate()/annotation_list()/send_annotations()/send_annotations_to_agent()
--- (backed by annotate.lua, which knows nothing about herdr/agents itself)
+-- (backed by annotate.lua, which knows nothing about Rex/agents itself)
 -- let several comments build up across different spots before sending
 -- anything, then hand them all to send()/send_to_agent() as one batch.
 --
 -- And one in the other direction: show.lua lets the agent point Neovim at
 -- code (show_next()/show_prev()/show_clear()/show_instructions() below).
--- herdr.lua or rex.lua, by the multiplexer Neovim runs in (see mux.lua). Both
--- speak herdr's terms -- workspaces, tabs, panes -- so the rest of this file
--- is written in them.
-local Herdr = require("herdr-sidekick.mux")
+--
+-- Rex calls a tab a window and a pane a block; ids here carry Rex's names
+-- (window_id, block_id), and what the user reads says tab and pane.
+local Rex = require("herdr-sidekick.rex")
 local Annotate = require("herdr-sidekick.annotate")
 local Show = require("herdr-sidekick.show")
 
@@ -81,27 +74,24 @@ vim.api.nvim_create_autocmd("ColorScheme", { callback = define_float_highlights 
 ---@field cmd? string[]|fun(): string[] extra CLI args for the agent (e.g. `{ "--continue" }`), or a
 ---function returning them, evaluated at start time (for args built from live editor state, e.g. the
 ---current buffer). NOT the executable.
----@field name? string agent name passed to `herdr agent start`; defaults to the tool key
+---@field name? string label for the agent's pane, shown in pickers; defaults to the tool key
 
 ---@class herdr-sidekick.Opts
 local defaults = {
   ---@type table<string, herdr-sidekick.Tool>
-  -- Keyed by herdr agent `--kind`, which is ALSO the canonical executable
-  -- herdr runs for that kind ("Supported agent kind and canonical
-  -- executable", per `herdr agent start --help`) -- `cmd` is extra args for
-  -- it, not the binary name again. One tool entry: start_sidekick_agent_pane() uses
-  -- it directly, no picker. More than one: start_sidekick_agent_pane() with no
-  -- explicit kind shows a chooser.
+  -- Keyed by the agent's executable, which is typed into the new pane's
+  -- shell -- `cmd` is extra args for it, not the binary name again. Only the
+  -- kinds rex.lua recognises by their running program (claude, codex,
+  -- opencode, gemini) are ever seen to start. One tool entry:
+  -- start_sidekick_agent_pane() uses it directly, no picker. More than one:
+  -- start_sidekick_agent_pane() with no explicit kind shows a chooser.
   tools = {
     claude = { cmd = {} },
   },
   direction = "right", -- pane split direction: "right" | "down"
-  -- `herdr pane split --ratio` is the *original* pane's share, not the new
-  -- one's -- confirmed empirically, opposite of what the flag name suggests.
-  -- 0.6 here means the agent pane ends up with roughly 40%.
+  -- The share of the split Neovim's pane keeps: 0.6 leaves the agent's pane
+  -- roughly 40%.
   ratio = 0.6,
-  start_retries = 8, -- `agent start` retries while the split's shell boots
-  start_retry_ms = 400,
   -- Gap between pasting text and sending the Enter that submits it, when
   -- submitting at all. Some agent CLIs' input handlers need a moment to
   -- digest a longer paste before they're ready for the next keystroke --
@@ -114,7 +104,7 @@ local defaults = {
   -- Silently pre-assign a default_agent at setup() -- see
   -- auto_assign_default() below -- instead of leaving it unset until
   -- <leader>ad or the first send()'s chooser. Off by default: unlike this
-  -- plugin's other options, this one takes an action (herdr CLI calls) at
+  -- plugin's other options, this one takes an action (`rex` calls) at
   -- startup rather than just being read later, so it's opt-in.
   auto_assign_default = false,
   -- Agent skills directories (e.g. "~/.claude/skills") to link the
@@ -162,7 +152,7 @@ function M.setup(opts)
   end
   if M.opts.auto_assign_default then
     -- Deferred rather than run inline here: these are several blocking
-    -- herdr CLI round-trips (vim.system():wait() each), which would
+    -- `rex` round-trips (vim.system():wait() each), which would
     -- otherwise add to Neovim's own synchronous startup time.
     vim.schedule(auto_assign_default)
   end
@@ -186,21 +176,7 @@ local function pick_kind()
   return kinds
 end
 
----Workspace/tab id -> label, for a readable picker entry (`herdr agent list`
----only carries the ids).
----@return table<string, string>, table<string, string>
-local function label_maps()
-  local workspaces, tabs = {}, {}
-  for _, ws in ipairs(Herdr.list_workspaces()) do
-    workspaces[ws.workspace_id] = ws.label
-  end
-  for _, tab in ipairs(Herdr.list_tabs()) do
-    tabs[tab.tab_id] = tab.label
-  end
-  return workspaces, tabs
-end
-
----Resolves Herdr.current_pane(), centralizing the "couldn't resolve current
+---Resolves Rex.current_block(), centralizing the "couldn't resolve current
 ---pane" notification every call site otherwise repeated on its own. `level`
 ---controls whether/how loudly a failure is reported -- nil stays silent
 ---(auto_assign_default's best-effort startup check, which just gives up
@@ -208,10 +184,10 @@ end
 ---@param level? integer vim.log.levels
 ---@return table?
 local function resolve_current_pane(level)
-  local pane, err = Herdr.current_pane()
-  if not pane or not pane.tab_id then
+  local pane, err = Rex.current_block()
+  if not pane or not pane.window_id then
     if level then
-      vim.notify("herdr-sidekick: couldn't resolve current pane: " .. (err or "no tab_id in response"), level)
+      vim.notify("herdr-sidekick: couldn't resolve current pane: " .. (err or "no window_id in response"), level)
     end
     return nil
   end
@@ -219,20 +195,17 @@ local function resolve_current_pane(level)
 end
 
 ---@param agent table
----@param workspaces table<string, string>
----@param tabs table<string, string>
 ---@return string
-local function describe_agent(agent, workspaces, tabs)
-  local ws = workspaces[agent.workspace_id] or agent.workspace_id or "?"
-  local tab = tabs[agent.tab_id] or agent.tab_id or "?"
-  return string.format("%-8s %s  [%s:%s]  %s", agent.agent or "?", agent.name or "",
-    ws, tab, vim.fn.fnamemodify(agent.cwd or "", ":~"))
+local function describe_agent(agent)
+  return string.format("%-8s %s  [%s:%s]  %s", agent.kind or "?", agent.name or "",
+    agent.session_label or agent.session_id or "?", agent.window_label or agent.window_id or "?",
+    vim.fn.fnamemodify(agent.cwd or "", ":~"))
 end
 
 -- The explicitly-assigned default sidekick agent (M.assign_default_agent(),
 -- `<leader>ad`), if any -- takes over send()'s resolution entirely once set
 -- (see there), in place of the tab-scoped lookup below. Holds one entry
--- from `herdr agent list`; re-validated fresh against that list on every
+-- from Rex.list_agents(); re-validated fresh against that list on every
 -- send() rather than trusted as a cache, since the pane it names can close
 -- at any time.
 local default_agent
@@ -244,10 +217,10 @@ local default_agent
 ---@param agent table
 local function set_default_agent(agent)
   default_agent = agent
-  Show.register(agent.pane_id)
+  Show.register(agent.block_id)
 end
 
----Shows a picker over every currently running agent (any tab/workspace --
+---Shows a picker over every currently running agent (any tab/session --
 ---unlike resolve_tab_agent() below, deliberately not scoped to this Neovim
 ---pane's own tab, since the whole point is being able to pin one that
 ---isn't necessarily here) and assigns the choice as default_agent. Skips
@@ -256,7 +229,7 @@ end
 ---nothing to choose from or the picker was cancelled.
 ---@param on_done? fun(agent: table?)
 local function pick_default_agent(on_done)
-  local candidates = Herdr.list_agents()
+  local candidates = Rex.list_agents()
   if #candidates == 0 then
     vim.notify("herdr-sidekick: no agents running to assign as default", vim.log.levels.WARN)
     if on_done then
@@ -272,12 +245,11 @@ local function pick_default_agent(on_done)
     end
     return
   end
-  local workspaces, tabs = label_maps()
   vim.ui.select(candidates, {
     prompt = "Assign default sidekick agent",
     format_item = function(agent)
-      local marker = (default_agent and agent.pane_id == default_agent.pane_id) and "* " or "  "
-      return marker .. describe_agent(agent, workspaces, tabs)
+      local marker = (default_agent and agent.block_id == default_agent.block_id) and "* " or "  "
+      return marker .. describe_agent(agent)
     end,
   }, function(choice)
     if choice then
@@ -294,7 +266,7 @@ end
 ---combined chooser -- start a new one in this tab (adopting it as the new
 ---default once ready, via start_sidekick_agent_pane() -- which reveals
 ---rather than duplicating if this tab already has one) or pick one of
----every other currently running agent (any tab/workspace) to become the
+---every other currently running agent (any tab/session) to become the
 ---new default instead. Nothing happens if that chooser is cancelled.
 ---`on_agent` fires once a default is resolved, one way or another.
 ---@param kind? string only relevant to the "start a new one" branch
@@ -302,8 +274,8 @@ end
 ---@param on_cancel? fun()
 local function resolve_default_agent(kind, on_agent, on_cancel)
   if default_agent then
-    for _, agent in ipairs(Herdr.list_agents()) do
-      if agent.pane_id == default_agent.pane_id then
+    for _, agent in ipairs(Rex.list_agents()) do
+      if agent.block_id == default_agent.block_id then
         on_agent(agent)
         return
       end
@@ -313,18 +285,17 @@ local function resolve_default_agent(kind, on_agent, on_cancel)
 
   local start_new = {} -- sentinel table, distinct from any real agent entry
   local items = { start_new }
-  for _, agent in ipairs(Herdr.list_agents()) do
+  for _, agent in ipairs(Rex.list_agents()) do
     table.insert(items, agent)
   end
 
-  local workspaces, tabs = label_maps()
   vim.ui.select(items, {
     prompt = "No default sidekick agent -- start one or pick one",
     format_item = function(item)
       if item == start_new then
         return "+ New agent in this tab"
       end
-      return describe_agent(item, workspaces, tabs)
+      return describe_agent(item)
     end,
   }, function(choice)
     if not choice then
@@ -354,16 +325,10 @@ end
 ---normal first-send() chooser:
 ---1. Exactly one agent already running in this Neovim pane's own tab.
 ---2. Failing that, exactly one agent running in the *first* other tab of
----   this pane's workspace -- "first" meaning lowest `number` (herdr's own
----   raw per-tab creation-order counter) among tabs other than this pane's
----   own. Deliberately not `label`: that's an arbitrary, freely-renamed
----   string (a workspace-manager-style layout might rename every tab to
----   something semantic), not something to pattern-match against. This
----   pane's own tab is excluded from the candidates outright rather than
----   just checked afterward -- mode 1 above already ruled it out, and
----   `number` alone doesn't reliably avoid landing back on it (confirmed
----   for real: a Neovim pane's tab can have a *lower* number than another
----   tab in the same workspace, if it simply happened to be created first).
+---   this pane's session -- "first" in the session's own order of tabs,
+---   skipping this pane's own (already ruled out by mode 1, and it may well
+---   come first). Deliberately not by label: that's an arbitrary,
+---   freely-renamed string, not something to pattern-match against.
 ---Zero or multiple candidates at either step: left alone.
 auto_assign_default = function()
   local pane = resolve_current_pane()
@@ -371,46 +336,41 @@ auto_assign_default = function()
     return
   end
 
-  ---@param tab_id string
+  local agents = Rex.list_agents()
+  ---@param window_id string
   ---@return table[]
-  local function agents_in_tab(tab_id)
-    local matches = {}
-    for _, agent in ipairs(Herdr.list_agents()) do
-      if agent.tab_id == tab_id then
-        table.insert(matches, agent)
-      end
-    end
-    return matches
+  local function agents_in_tab(window_id)
+    return vim.tbl_filter(function(agent)
+      return agent.window_id == window_id
+    end, agents)
   end
 
-  local same_tab = agents_in_tab(pane.tab_id)
+  local same_tab = agents_in_tab(pane.window_id)
   if #same_tab == 1 then
     set_default_agent(same_tab[1])
     return
   end
-  if #same_tab > 1 or not pane.workspace_id then
+  if #same_tab > 1 then
     return
   end
 
-  local first_tab_id, first_number
-  for _, tab in ipairs(Herdr.list_tabs()) do
-    if tab.workspace_id == pane.workspace_id and tab.tab_id ~= pane.tab_id
-        and (not first_number or tab.number < first_number) then
-      first_tab_id, first_number = tab.tab_id, tab.number
+  for _, session in ipairs(Rex.list_sessions()) do
+    if session.session_id == pane.session_id then
+      for _, window in ipairs(session.windows) do
+        if window.window_id ~= pane.window_id then
+          local first_tab_agents = agents_in_tab(window.window_id)
+          if #first_tab_agents == 1 then
+            set_default_agent(first_tab_agents[1])
+          end
+          return
+        end
+      end
     end
-  end
-  if not first_tab_id then
-    return
-  end
-
-  local first_tab_agents = agents_in_tab(first_tab_id)
-  if #first_tab_agents == 1 then
-    set_default_agent(first_tab_agents[1])
   end
 end
 
----Resolve "our" agent(s): whichever agent(s) are running in the same herdr
----tab as this Neovim pane. Re-derived from `herdr agent list` every call --
+---Resolve "our" agent(s): whichever agent(s) are running in the same Rex
+---tab as this Neovim pane. Re-derived from Rex.list_agents() every call --
 ---no session cache -- so it's correct even across a Neovim restart or after
 ---panes open/close elsewhere in that tab. When `kind` is given, only agents
 ---of that kind count as candidates.
@@ -421,15 +381,15 @@ end
 ---happens if the picker is cancelled (deliberately NOT falling through to
 ---`on_none`, which would otherwise start yet another agent the user didn't
 ---ask for). Zero candidates: `on_none` fires, if given.
----@param tab_id string
+---@param window_id string
 ---@param kind? string
 ---@param on_found fun(agent: table)
 ---@param on_none? fun()
 ---@param on_cancel? fun()
-local function resolve_tab_agent(tab_id, kind, on_found, on_none, on_cancel)
+local function resolve_tab_agent(window_id, kind, on_found, on_none, on_cancel)
   local candidates = {}
-  for _, agent in ipairs(Herdr.list_agents()) do
-    if agent.tab_id == tab_id and (not kind or agent.agent == kind) then
+  for _, agent in ipairs(Rex.list_agents()) do
+    if agent.window_id == window_id and (not kind or agent.kind == kind) then
       table.insert(candidates, agent)
     end
   end
@@ -445,11 +405,10 @@ local function resolve_tab_agent(tab_id, kind, on_found, on_none, on_cancel)
     return
   end
 
-  local workspaces, tabs = label_maps()
   vim.ui.select(candidates, {
     prompt = "Which agent in this tab?",
     format_item = function(agent)
-      return describe_agent(agent, workspaces, tabs)
+      return describe_agent(agent)
     end,
   }, function(choice)
     if choice then
@@ -460,12 +419,10 @@ local function resolve_tab_agent(tab_id, kind, on_found, on_none, on_cancel)
   end)
 end
 
----Split a new pane and start `kind` in it, retrying `agent start` a few
----times: the pane needs a moment to reach its shell prompt after the split,
----and `herdr agent start` requires the pane to already be there.
+---Split a new pane off this one and start `kind` in its shell.
 ---@param cwd string
 ---@param kind string
----@param on_ready? fun(pane_id: string) called once the agent is confirmed running
+---@param on_ready? fun(block_id: string) called once the agent is confirmed running
 ---@param on_cancel? fun() called if starting fails
 function M.start(cwd, kind, on_ready, on_cancel)
   cwd = cwd or vim.fn.getcwd()
@@ -477,15 +434,15 @@ function M.start(cwd, kind, on_ready, on_cancel)
   end
 
   -- Splits off the *current* pane, so the new one always lands in the same
-  -- herdr tab as this Neovim pane -- that's what makes tab-scoping in
+  -- tab as this Neovim pane -- that's what makes tab-scoping in
   -- resolve_tab_agent() correct.
-  local pane, split_err = Herdr.split_pane({
+  local pane, split_err = Rex.split({
     direction = M.opts.direction,
     ratio = M.opts.ratio,
     cwd = cwd,
   })
-  if not pane or not pane.pane_id then
-    vim.notify("herdr-sidekick: pane split failed: " .. (split_err or "no pane_id in response"),
+  if not pane or not pane.block_id then
+    vim.notify("herdr-sidekick: pane split failed: " .. (split_err or "no block_id in response"),
       vim.log.levels.ERROR)
     if on_cancel then on_cancel() end
     return
@@ -496,53 +453,27 @@ function M.start(cwd, kind, on_ready, on_cancel)
   -- the agent is actually starting, not whenever `tools` was configured.
   local cmd = type(tool.cmd) == "function" and tool.cmd() or (tool.cmd or {})
 
-  -- Suffixed with this pane's own id (always unique) rather than passed as
-  -- the bare kind/configured name: reusing that name for a second agent of
-  -- the same kind can fail with agent_name_taken (confirmed for real by
-  -- moving an agent's pane to its own tab, then starting a new one back in
-  -- the original tab -- the exact scope herdr enforces uniqueness within
-  -- isn't confirmed, but colliding at all means it's not simply "per tab").
-  -- Matching reads the `agent` field (the bare kind), independently of
-  -- this name. Lowercased, not just stripped of
-  -- non-word characters: herdr agent names must be lowercase-only (plus
-  -- digits/-/_), and pane ids like "wM:p7" contain uppercase letters --
-  -- confirmed by a real invalid_agent_name error otherwise.
-  -- A Rex pane's id is a UUID (`block:01a1...5861`), of which the last four
-  -- digits say enough.
-  local suffix = pane.pane_id:gsub("%W", ""):lower()
-  if pane.pane_id:find("^block:") then
-    suffix = suffix:sub(-4)
-  end
-  local agent_name = (tool.name or kind) .. "-" .. suffix
-
-  local ok, start_err
-  for _ = 1, M.opts.start_retries do
-    ok, start_err = Herdr.agent_start(agent_name, kind, pane.pane_id, cmd)
-    if ok then
-      break
-    end
-    vim.wait(M.opts.start_retry_ms)
-  end
-
+  -- The pane's label, which names the agent in pickers; matching goes by
+  -- kind, never by this.
+  local ok, start_err = Rex.start_agent(pane.block_id, kind, cmd, tool.name or kind)
   if not ok then
     vim.notify("herdr-sidekick: agent start failed: " .. (start_err or "?"), vim.log.levels.ERROR)
     if on_cancel then on_cancel() end
     return
   end
 
-  local focus_ok, focus_err = Herdr.focus_agent(pane.pane_id)
+  local focus_ok, focus_err = Rex.focus(pane.block_id)
   if not focus_ok then
     vim.notify("herdr-sidekick: focus failed: " .. (focus_err or "?"), vim.log.levels.WARN)
   end
   if on_ready then
-    -- `agent start` reports ready the instant the TUI first renders; a paste
-    -- landing right then can arrive while its input handler is still
-    -- settling and get truncated (seen as "only the filename" going through
-    -- on a fresh start, the trailing `:12-34` dropped). A short pause here
-    -- is cheap insurance -- only on the just-started path, not on send() to
-    -- an agent that was already running.
+    -- An agent can report itself before its input handler has settled; a
+    -- paste landing right then can get truncated (seen as "only the
+    -- filename" going through on a fresh start, the trailing `:12-34`
+    -- dropped). A short pause here is cheap insurance -- only on the
+    -- just-started path, not on send() to an agent that was already running.
     vim.wait(300)
-    on_ready(pane.pane_id)
+    on_ready(pane.block_id)
   end
 end
 
@@ -553,17 +484,17 @@ end
 ---explicit start/reveal here (`<leader>ac`/`<leader>ax`/`<leader>aa`, or
 ---resolve_default_agent()'s own "start a new one" branch above) is exactly
 ---the same "I want THIS one" signal as picking it from a chooser.
----@param opts? { kind?: string, on_ready?: fun(pane_id: string), on_cancel?: fun() }
+---@param opts? { kind?: string, on_ready?: fun(block_id: string), on_cancel?: fun() }
 function M.start_sidekick_agent_pane(opts)
   opts = opts or {}
   local cwd = vim.fn.getcwd()
   local user_on_ready = opts.on_ready
 
-  ---@param pane_id string
-  local function on_ready(pane_id)
+  ---@param block_id string
+  local function on_ready(block_id)
     local found
-    for _, agent in ipairs(Herdr.list_agents()) do
-      if agent.pane_id == pane_id then
+    for _, agent in ipairs(Rex.list_agents()) do
+      if agent.block_id == block_id then
         set_default_agent(agent)
         found = true
         break
@@ -575,7 +506,7 @@ function M.start_sidekick_agent_pane(opts)
       return
     end
     if user_on_ready then
-      user_on_ready(pane_id)
+      user_on_ready(block_id)
     end
   end
 
@@ -585,12 +516,12 @@ function M.start_sidekick_agent_pane(opts)
     return
   end
 
-  resolve_tab_agent(pane.tab_id, opts.kind, function(agent)
-    local focus_ok, focus_err = Herdr.focus_agent(agent.pane_id)
+  resolve_tab_agent(pane.window_id, opts.kind, function(agent)
+    local focus_ok, focus_err = Rex.focus(agent.block_id)
     if not focus_ok then
       vim.notify("herdr-sidekick: focus failed: " .. (focus_err or "?"), vim.log.levels.WARN)
     end
-    on_ready(agent.pane_id)
+    on_ready(agent.block_id)
   end, function()
     if opts.kind then
       M.start(cwd, opts.kind, on_ready, opts.on_cancel)
@@ -832,21 +763,21 @@ end
 
 ---Send text (unsubmitted by default) to `agent`'s pane, focusing it
 ---afterward -- not a caller-set option; always attempted, but only actually
----takes effect within the same herdr tab as this Neovim pane (skipped
+---takes effect within the same tab as this Neovim pane (skipped
 ---outright otherwise, not just left to fail): with default_agent able to
----point anywhere (any tab/workspace), a focus request is often for an agent
+---point anywhere (any tab/session), a focus request is often for an agent
 ---that isn't onscreen at all right now, and jumping the user's view to a
 ---different tab on every send would be more disruptive than useful. Takes
----the full agent record (not just a pane_id) since that decision needs its
----`tab_id`.
----@param agent table full agent record, as from `herdr agent list`
+---the full agent record (not just a block_id) since that decision needs its
+---`window_id`.
+---@param agent table full agent record, as from Rex.list_agents()
 ---@param opts? { text?: string, range?: herdr-sidekick.Range, submit?: boolean, full_path?: boolean }
----@param own_tab_id? string this Neovim pane's own tab_id, when a caller
+---@param own_window_id? string this Neovim pane's own window_id, when a caller
 ---(send_to_agent()) has already resolved it -- e.g. to filter candidates --
----so it's reused here instead of a second `herdr pane current` round-trip
+---so it's reused here instead of a second Rex.current_block() round-trip
 ---for the same value. Omit to have it resolved here.
 ---@return boolean
-local function send_to_pane(agent, opts, own_tab_id)
+local function send_to_pane(agent, opts, own_window_id)
   opts = opts or {}
   local text = opts.text
   if not text then
@@ -855,32 +786,31 @@ local function send_to_pane(agent, opts, own_tab_id)
   if not opts.submit then
     -- Leaves the cursor on a fresh line so you can start typing your own
     -- message instead of it running on right after the reference. Safe
-    -- because send-text pastes literal content rather than simulating
-    -- keystrokes -- the same reason colons and backticks in a reference
-    -- have never triggered anything -- so an embedded newline lands as a
-    -- line break in the input, not an Enter submit.
+    -- because text over lines goes as a paste (see rex.lua's SEND) rather
+    -- than as keystrokes, so the newline lands as a line break in the
+    -- input, not an Enter submit.
     text = text .. "\n"
   end
-  local ok, err = Herdr.send_text(agent.pane_id, text)
+  local ok, err = Rex.send_text(agent.block_id, text)
   if not ok then
     vim.notify("herdr-sidekick: send failed: " .. (err or "?"), vim.log.levels.ERROR)
     return false
   end
   if opts.submit then
     vim.wait(M.opts.submit_delay_ms)
-    ok, err = Herdr.submit(agent.pane_id)
+    ok, err = Rex.submit(agent.block_id)
     if not ok then
       vim.notify("herdr-sidekick: submit failed (text was pasted): " .. (err or "?"), vim.log.levels.ERROR)
       return false
     end
   end
 
-  if own_tab_id == nil then
+  if own_window_id == nil then
     local pane = resolve_current_pane(vim.log.levels.WARN)
-    own_tab_id = pane and pane.tab_id
+    own_window_id = pane and pane.window_id
   end
-  if own_tab_id == agent.tab_id then
-    local ok, focus_err = Herdr.focus_agent(agent.pane_id)
+  if own_window_id == agent.window_id then
+    local ok, focus_err = Rex.focus(agent.block_id)
     if not ok then
       vim.notify("herdr-sidekick: focus failed: " .. (focus_err or "?"), vim.log.levels.WARN)
     end
@@ -888,8 +818,8 @@ local function send_to_pane(agent, opts, own_tab_id)
   return true
 end
 
-local function deliver(agent, opts, own_tab_id)
-  local sent = send_to_pane(agent, resolve_send_opts(opts, agent), own_tab_id)
+local function deliver(agent, opts, own_window_id)
+  local sent = send_to_pane(agent, resolve_send_opts(opts, agent), own_window_id)
   if sent then
     if opts.on_sent then opts.on_sent() end
   elseif opts.on_cancel then
@@ -911,7 +841,7 @@ function M.send(opts)
 end
 
 ---Opens the assignment picker (see pick_default_agent() above) for
----`<leader>ad`: choose which running agent (any tab/workspace) send()/
+---`<leader>ad`: choose which running agent (any tab/session) send()/
 ---prompt()/annotate() and everything built on them should target by
 ---default from now on, until it stops running or this is called again.
 function M.assign_default_agent()
@@ -932,7 +862,7 @@ function M.send_selection(opts)
   })
 end
 
----Send to any other running herdr agent -- any agent NOT in this Neovim
+---Send to any other running agent -- any agent NOT in this Neovim
 ---pane's tab: direct if exactly one candidate exists, otherwise a picker.
 ---`on_sent`/`on_cancel` (both optional) exist for callers like prompt() that
 ---need to tell a completed send apart from a cancelled picker -- the picker
@@ -946,7 +876,7 @@ function M.send_to_agent(opts)
     exclude_self = true
   end
 
-  local own_tab_id
+  local own_window_id
   if exclude_self then
     local pane = resolve_current_pane(vim.log.levels.ERROR)
     if not pane then
@@ -955,12 +885,12 @@ function M.send_to_agent(opts)
       end
       return
     end
-    own_tab_id = pane.tab_id
+    own_window_id = pane.window_id
   end
 
   local candidates = {}
-  for _, agent in ipairs(Herdr.list_agents()) do
-    if not (exclude_self and agent.tab_id == own_tab_id) then
+  for _, agent in ipairs(Rex.list_agents()) do
+    if not (exclude_self and agent.window_id == own_window_id) then
       table.insert(candidates, agent)
     end
   end
@@ -974,19 +904,18 @@ function M.send_to_agent(opts)
   end
 
   if #candidates == 1 then
-    deliver(candidates[1], opts, own_tab_id)
+    deliver(candidates[1], opts, own_window_id)
     return
   end
 
-  local workspaces, tabs = label_maps()
   vim.ui.select(candidates, {
     prompt = "Send to which agent?",
     format_item = function(agent)
-      return describe_agent(agent, workspaces, tabs)
+      return describe_agent(agent)
     end,
   }, function(choice)
     if choice then
-      deliver(choice, opts, own_tab_id)
+      deliver(choice, opts, own_window_id)
     elseif opts.on_cancel then
       opts.on_cancel()
     end
@@ -1038,7 +967,7 @@ end
 ---(mirrors send()/send_selection() being separate entry points for the same
 ---underlying send, but here one function covers both since the float itself
 ---is mode-agnostic). `<CR>` submits the buffer's full contents to the agent
----immediately; `<C-t>` submits it to a *different* running herdr agent
+---immediately; `<C-t>` submits it to a *different* running agent
 ---instead (mirrors send_to_agent(), same as `<leader>at`); `<C-CR>`/`<M-CR>`
 ---(Option+Enter) insert a literal newline instead, same keys as the
 ---annotate() comment box; `<Esc>` discards it without sending.
@@ -1254,7 +1183,7 @@ function M.send_annotations(opts)
   })
 end
 
----Batch-send every pending annotation to a different running herdr agent,
+---Batch-send every pending annotation to a different running agent,
 ---then clear them. Relative-vs-full-path is resolved per the actual target
 ---once send_to_agent() knows it, same needs_full_path() prompt()'s <C-t>
 ---uses -- `text` is a function for exactly that reason.
@@ -1300,7 +1229,7 @@ function M.send_annotation(id, opts)
   })
 end
 
----Same, but to a different running herdr agent (annotate()'s `<C-t>`) --
+---Same, but to a different running agent (annotate()'s `<C-t>`) --
 ---same per-agent relative-vs-full-path choice as send_annotations_to_agent().
 ---@param id integer
 function M.send_annotation_to_agent(id)
@@ -1409,7 +1338,7 @@ end
 function M.send_show_instructions()
   M.send({
     text = function(agent)
-      Show.register(agent.pane_id)
+      Show.register(agent.block_id)
       return "For the rest of this session: " .. M.show_instructions()
     end,
     submit = true,

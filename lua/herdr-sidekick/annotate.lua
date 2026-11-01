@@ -8,7 +8,7 @@
 -- duplicate. Wired into herdr-sidekick's own send()/send_to_agent() for the
 -- batch step.
 --
--- Pure UI + storage: this module knows nothing about herdr or agents.
+-- Pure UI + storage: this module knows nothing about Rex or agents.
 -- init.lua's M.annotate()/M.annotation_list()/M.send_annotations*() do that
 -- wiring (and the list view's own <C-s>/<C-t> keymaps below reach back into
 -- it via a lazy `require("herdr-sidekick")` inside the callback -- safe

@@ -7,9 +7,8 @@
 #   herdr-sidekick-show next|prev|clear|status
 #   herdr-sidekick-show focus N
 #
-# Which Neovim: the one that registered itself for the pane this runs in (see
-# show.lua's register()): in herdr, found with `herdr pane current --current`;
-# in Rex, $REX_BLOCK, which a pane keeps wherever it moves.
+# Which Neovim: the one that registered itself for the Rex pane this runs in,
+# $REX_BLOCK, which a pane keeps wherever it moves (see show.lua's register()).
 # $HERDR_SIDEKICK_NVIM, a socket path, overrides that.
 #
 # The request goes through a temp file rather than onto the command line, so
@@ -24,15 +23,8 @@ fail() {
 
 server=${HERDR_SIDEKICK_NVIM:-}
 if [ -z "$server" ]; then
-  if [ -n "${HERDR_ENV:-}" ] || [ -z "${REX_BLOCK:-}" ]; then
-    # Live, not $HERDR_PANE_ID alone: that is fixed at process start and goes
-    # stale if the pane moves. It is only the fallback.
-    pane=$(herdr pane current --current 2>/dev/null | sed -n 's/.*"pane_id":"\([^"]*\)".*/\1/p')
-    pane=${pane:-${HERDR_PANE_ID:-}}
-  else
-    pane=$REX_BLOCK
-  fi
-  [ -n "$pane" ] || fail "not running in a herdr or Rex pane"
+  pane=${REX_BLOCK:-}
+  [ -n "$pane" ] || fail "not running in a Rex pane"
   # Same name as show.lua's registry_file().
   file="${XDG_STATE_HOME:-$HOME/.local/state}/herdr-sidekick/servers/$(printf %s "$pane" | tr -c 'A-Za-z0-9_.-' '_')"
   [ -r "$file" ] || fail "no Neovim has this agent ($pane) as its herdr-sidekick default; ask the user to assign it from Neovim"

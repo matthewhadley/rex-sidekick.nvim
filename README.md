@@ -1,15 +1,15 @@
 # herdr-sidekick
 
-Link a coding-agent in a [herdr](https://herdr.dev) or
-[Rex](https://www.superlogical.com/rex) pane with Neovim. Send prompts, file
+Link a coding-agent in a [Rex](https://www.superlogical.com/rex) pane with
+Neovim. Send prompts, file
 references and code annotations to agents without leaving your buffer, and
 let them point you back at code in it.
 
 ## Requirements
 
 - Neovim >= 0.10 (uses `vim.system`)
-- herdr or Rex, with Neovim running inside one of its panes (see
-  [In Rex](#in-rex))
+- Rex, with Neovim running in one of its panes (see
+  [How it uses Rex](#how-it-uses-rex))
 - The agent CLI (`claude`, ...) on `$PATH`
 
 ## Install
@@ -79,8 +79,8 @@ end, { desc = "herdr-sidekick: assign default sidekick agent" })
   pick a currently running agent -- that choice becomes the new default.
   Reassign it any time with `assign_default_agent()` (`<leader>ad`).
 - **Any other agent** -- `send_to_agent()`/`send_selection_to_agent()` hand
-  a reference to a different running agent elsewhere in your herdr
-  session (in Rex, any session), picking automatically if there's only one candidate.
+  a reference to a different running agent in any Rex session, picking
+  automatically if there's only one candidate.
 
 ### Commands
 
@@ -237,10 +237,8 @@ tinted with `CursorLine`. Override any of them:
 
 ### Giving new agents the instructions
 
-`herdr agent start` (and in Rex, the plugin itself) types the launch
-command into the new pane's shell, so
-passing the full text as an argument leaves it wrapped across the
-scrollback. Hand the agent a file instead.
+The plugin types the launch command into the new pane's shell, so passing
+the full text as an argument leaves it wrapped across the scrollback. Hand the agent a file instead.
 
 Claude reads a system-prompt file at launch, so a temp file is fine:
 
@@ -282,14 +280,12 @@ Defaults shown:
 ```lua
 require("herdr-sidekick").setup({
   tools = {
-    -- Keyed by herdr agent `--kind`. `cmd` is extra CLI args for the tool
-    -- (or a function returning them), not the binary name.
+    -- Keyed by the agent's executable. `cmd` is extra CLI args for it (or a
+    -- function returning them), not the binary name; `name` labels its pane.
     claude = { cmd = {} },
   },
   direction = "right", -- pane split direction: "right" | "down"
   ratio = 0.6, -- share of the split kept by your original (Neovim) pane
-  start_retries = 8, -- `agent start` retries while the new pane's shell boots
-  start_retry_ms = 400,
   submit_delay_ms = 200, -- gap between pasting text and submitting it
   auto_assign_default = false, -- see below
   install_skill = false, -- skills directories to link the show skill into
@@ -298,34 +294,29 @@ require("herdr-sidekick").setup({
 
 `auto_assign_default`, once `true`, silently picks a default agent at
 `setup()` whenever it's unambiguous: one agent already running in this tab,
-or failing that, one running in the next tab over. Handy for a declarative
-layout (e.g.
-[herdr-plugin-workspace-manager](https://github.com/razajamil/herdr-plugin-workspace-manager))
-that always starts an agent pane alongside Neovim's own. Anything ambiguous
-is left for `assign_default_agent()` or the normal chooser instead.
+or failing that, one running in the session's first other tab. Handy for a
+layout that always starts an agent pane alongside Neovim's own. Anything
+ambiguous is left for `assign_default_agent()` or the normal chooser
+instead.
 
-## In Rex
+## How it uses Rex
 
-Everything above works the same with Neovim in a Rex terminal: the plugin
-asks `rex` instead of `herdr`, choosing by `$HERDR_ENV` (herdr) or
-`$REX_SESSION` (Rex), and `$SIDEKICK_MUX=herdr|rex` overrides. herdr's terms
-carry over: a Rex session is a workspace, a Rex window a tab.
-
-Rex knows terminals rather than agents, so:
+The plugin talks to Rex through the `rex` CLI, from the pane `$REX_BLOCK`
+names. Rex knows terminals rather than agents, so:
 
 - An agent is a pane whose foreground program is Claude Code, Codex,
   OpenCode or Gemini, by its name; its name is the pane's label, when it has
-  one.
-- Starting one splits Neovim's pane, labels the new one with the agent's
-  name, and types the tool and its `cmd` into its shell, as `herdr agent
-  start` does. It counts as started once the agent runs there and reports a
-  status to Rex (Claude Code does), or has run for a while without one.
+  one. A tool under any other key in `tools` never counts as started.
+- Starting one splits Neovim's pane, labels the new one with the tool's
+  `name`, and types the tool and its `cmd` into its shell, so the shell is
+  left when the agent quits. It counts as started once the agent runs there
+  and reports a status to Rex (Claude Code does), or has run for a while
+  without one.
 - Text over several lines is sent as a paste.
 - `herdr-sidekick-show` finds its pane by `$REX_BLOCK`, which a pane keeps
   wherever it moves.
 
 ## Status
 
-Regression tests run in headless Neovim against mocked herdr and Rex
-responses (see
+Regression tests run in headless Neovim against mocked Rex responses (see
 `tests/regression.lua`).

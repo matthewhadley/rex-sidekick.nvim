@@ -1,22 +1,17 @@
--- The same wrapper as herdr.lua, for Neovim in a Rex terminal, through the
--- `rex` CLI. Every function takes and returns what herdr.lua's does --
--- agents as `{ pane_id, tab_id, workspace_id, agent, name, cwd }`, tabs and
--- workspaces with herdr's fields -- so nothing above here knows which one it
--- has.
+-- Thin wrapper around the `rex` CLI: the sessions, windows and terminal
+-- blocks of Neovim's Rex server, and the agents running in them. Rex's app
+-- shows a window as a tab and a block as a pane, which are the words the
+-- plugin uses to the user.
 --
--- Rex knows terminals rather than agents: a pane holds an agent while its
+-- Rex knows terminals rather than agents: a block holds an agent while its
 -- foreground program is one (by name), its kind is that name, and its name is
--- the pane's label when someone gave it one. A Rex session is herdr's
--- workspace and a Rex window its tab; a pane is named by its block id, which
--- it keeps wherever it moves, so $REX_BLOCK never goes stale the way
--- $HERDR_PANE_ID can, and the window and session around it are looked up
--- live.
+-- the block's label when someone gave it one. A block keeps its id wherever
+-- it moves, so $REX_BLOCK never goes stale, and the window and session around
+-- it are looked up live.
 --
--- Each call is one `rex do` of a Lua script below (a few tens of ms), all
--- synchronous, as herdr.lua's are.
+-- Each call is one `rex do` of a Lua script below (a few tens of ms), run
+-- synchronously: the plugin's flows are user-initiated and fine to block on.
 local M = {}
-
-M.name = "Rex"
 
 -- What every script starts with: the server's every session to hand, and a
 -- way to find the session and window holding a block.
@@ -96,14 +91,14 @@ local r, e = rex.session.new_split{
 }
 if r == nil then error(e, 0) end
 local _, w = find(r.block_ids[1])
-return { pane_id = r.block_ids[1], tab_id = w, workspace_id = s }
+return { block_id = r.block_ids[1], window_id = w, session_id = s }
 ]]
 
--- Name a pane by its label and type `line` into its shell, then Return.
+-- Label a pane `label` and type `line` into its shell, then Return.
 local START = [[
 local a = rex.args
 local s = find(a.block_id)
-rex.session.set_block_label{ session_id = s, block_id = a.block_id, label = a.name }
+rex.session.set_block_label{ session_id = s, block_id = a.block_id, label = a.label }
 local r, e = call(s, a.block_id, "write", { data = a.line .. "\r" })
 if r == nil then error(e, 0) end
 return { ok = true }
@@ -213,9 +208,10 @@ local function default_label(label, kind)
     or label == "Terminal" or label == kind
 end
 
----The agent in a pane from LIST, in herdr's shape, if its foreground program
----is one. The foreground decides, not the status: a `done` an agent reported
----outlives it in a shell.
+---The agent in a pane from LIST, if its foreground program is one:
+---`{ block_id, window_id, session_id, kind, name?, cwd?, status? }`. The
+---foreground decides, not the status: a `done` an agent reported outlives it
+---in a shell.
 ---@param pane table
 ---@return table?
 function M.agent_from(pane)
@@ -235,20 +231,14 @@ function M.agent_from(pane)
   local cwd = (fg and str(fg.cwd))
     or (type(process.ancestors) == "table" and type(process.ancestors[1]) == "table" and str(process.ancestors[1].cwd))
   return {
-    pane_id = pane.block_id,
-    tab_id = pane.window_id,
-    workspace_id = pane.session_id,
-    agent = kind,
+    block_id = pane.block_id,
+    window_id = pane.window_id,
+    session_id = pane.session_id,
+    kind = kind,
     name = not default_label(label, kind) and label or nil,
     cwd = cwd,
-    agent_status = record and str(record.state) or nil,
+    status = record and str(record.state) or nil,
   }
-end
-
----@param args table
----@return table
-local function list(args)
-  return run(LIST, args) or {}
 end
 
 ---A label, unless it is the one Rex makes up from the id (`Window c30d0d42`).
@@ -264,8 +254,32 @@ local function given_label(label, id)
   return label
 end
 
+---LIST's sessions, in Rex's order, each with its windows in theirs. One
+---still wearing the label Rex made up is labelled by its number instead.
+---@param result table
+---@return table[]
+local function sessions_from(result)
+  local sessions = {}
+  for i, session in ipairs(type(result.sessions) == "table" and result.sessions or {}) do
+    local windows = {}
+    for j, window in ipairs(type(session.windows) == "table" and session.windows or {}) do
+      table.insert(windows, {
+        window_id = window.window_id,
+        label = given_label(window.label, window.window_id) or tostring(j),
+      })
+    end
+    table.insert(sessions, {
+      session_id = session.session_id,
+      label = given_label(session.label, session.session_id) or tostring(i),
+      windows = windows,
+    })
+  end
+  return sessions
+end
+
+---The pane Neovim runs in: `{ block_id, window_id, session_id }`.
 ---@return table?, string?
-function M.current_pane()
+function M.current_block()
   local block = vim.env.REX_BLOCK
   if (block or "") == "" then
     return nil, "not running in a Rex pane ($REX_BLOCK is not set)"
@@ -278,56 +292,43 @@ function M.current_pane()
   if not pane then
     return nil, "Rex does not know this pane (" .. block .. ")"
   end
-  return { pane_id = pane.block_id, tab_id = pane.window_id, workspace_id = pane.session_id }
+  return { block_id = pane.block_id, window_id = pane.window_id, session_id = pane.session_id }
 end
 
+---Every agent in every session, as agent_from() has them, plus the labels of
+---the session and window each is in (`session_label`, `window_label`).
 ---@return table[]
 function M.list_agents()
+  local result = run(LIST, { panes = true }) or {}
+  local labels = {}
+  for _, session in ipairs(sessions_from(result)) do
+    labels[session.session_id] = session.label
+    for _, window in ipairs(session.windows) do
+      labels[window.window_id] = window.label
+    end
+  end
   local agents = {}
-  for _, pane in ipairs(list({ panes = true }).panes or {}) do
+  for _, pane in ipairs(result.panes or {}) do
     local agent = M.agent_from(pane)
     if agent then
+      agent.session_label, agent.window_label = labels[agent.session_id], labels[agent.window_id]
       table.insert(agents, agent)
     end
   end
   return agents
 end
 
----Rex's sessions, as herdr's workspaces: numbered in Rex's order from 1.
+---Every session, in Rex's order: `{ session_id, label, windows = { { window_id,
+---label } } }`, the windows in theirs.
 ---@return table[]
-function M.list_workspaces()
-  local workspaces = {}
-  for i, session in ipairs(list({ panes = false }).sessions or {}) do
-    table.insert(workspaces, {
-      workspace_id = session.session_id,
-      label = given_label(session.label, session.session_id),
-      number = i,
-    })
-  end
-  return workspaces
+function M.list_sessions()
+  return sessions_from(run(LIST, { panes = false }) or {})
 end
 
----Rex's windows, as herdr's tabs: numbered from 1 in their session, and
----labelled by their number while Rex's made-up label stands.
----@return table[]
-function M.list_tabs()
-  local tabs = {}
-  for _, session in ipairs(list({ panes = false }).sessions or {}) do
-    for j, window in ipairs(type(session.windows) == "table" and session.windows or {}) do
-      table.insert(tabs, {
-        tab_id = window.window_id,
-        workspace_id = session.session_id,
-        label = given_label(window.label, window.window_id) or tostring(j),
-        number = j,
-      })
-    end
-  end
-  return tabs
-end
-
+---Split a shell off Neovim's pane: `{ block_id, window_id, session_id }`.
 ---@param opts { direction?: "right"|"down", ratio?: number, cwd?: string, no_focus?: boolean }
 ---@return table?, string?
-function M.split_pane(opts)
+function M.split(opts)
   local block = vim.env.REX_BLOCK
   if (block or "") == "" then
     return nil, "not running in a Rex pane ($REX_BLOCK is not set)"
@@ -356,59 +357,59 @@ end
 M.start_timeout_ms = 60000
 M.report_wait_ms = 10000
 
----Types `kind cmd...` into the pane's shell, as `herdr agent start` does, so
----the shell is left when the agent quits, and labels the pane `name`. Ready
----once the agent runs there and has reported a status, as herdr's start
----returns once the agent is up.
----@param name string
+---Types `kind cmd...` into the pane's shell, so the shell is left when the
+---agent quits, and labels the pane `label`. Ready once the agent runs there
+---and has reported a status.
+---@param block_id string
 ---@param kind string
----@param pane_id string
 ---@param cmd string[]
+---@param label string
 ---@return boolean, string?
-function M.agent_start(name, kind, pane_id, cmd)
+function M.start_agent(block_id, kind, cmd, label)
   local words = { quote(kind) }
   for _, word in ipairs(cmd) do
     table.insert(words, quote(word))
   end
-  local _, err = run(START, { block_id = pane_id, name = name, line = table.concat(words, " ") })
+  local _, err = run(START, { block_id = block_id, label = label, line = table.concat(words, " ") })
   if err then
     return false, err
   end
   local seen
   local ready = vim.wait(M.start_timeout_ms, function()
-    local pane = (list({ panes = true, block_id = pane_id }).panes or {})[1]
+    local pane = (run(LIST, { panes = true, block_id = block_id }) or { panes = {} }).panes[1]
     local agent = pane and M.agent_from(pane)
-    if not agent or agent.agent ~= kind then
+    if not agent or agent.kind ~= kind then
       return false
     end
     seen = seen or vim.uv.now()
-    return agent.agent_status ~= nil or vim.uv.now() - seen >= M.report_wait_ms
+    return agent.status ~= nil or vim.uv.now() - seen >= M.report_wait_ms
   end, 250)
   if not ready then
-    return false, kind .. " did not start in " .. pane_id
+    return false, kind .. " did not start in " .. block_id
   end
   return true
 end
 
----@param target string pane id
+---Focus a pane, showing its session and window.
+---@param block_id string
 ---@return boolean, string?
-function M.focus_agent(target)
-  local _, err = run(FOCUS, { block_id = target })
+function M.focus(block_id)
+  local _, err = run(FOCUS, { block_id = block_id })
   return err == nil, err
 end
 
----@param pane_id string
+---@param block_id string
 ---@param text string
 ---@return boolean, string?
-function M.send_text(pane_id, text)
-  local _, err = run(SEND, { block_id = pane_id, text = text })
+function M.send_text(block_id, text)
+  local _, err = run(SEND, { block_id = block_id, text = text })
   return err == nil, err
 end
 
----@param pane_id string
+---@param block_id string
 ---@return boolean, string?
-function M.submit(pane_id)
-  local _, err = run(SEND, { block_id = pane_id, submit = true })
+function M.submit(block_id)
+  local _, err = run(SEND, { block_id = block_id, submit = true })
   return err == nil, err
 end
 

@@ -3,16 +3,17 @@
 vim.opt.rtp:prepend(vim.fn.getcwd())
 -- Keeps show.lua's registry out of the real ~/.local/state.
 vim.env.XDG_STATE_HOME = vim.fn.tempname()
--- The herdr wrapper, wherever the tests run; the Rex tests at the end choose
--- Rex themselves.
-vim.env.SIDEKICK_MUX = 'herdr'
 local real_system = vim.system
 local passed = 0
-local M, A, H, source, agents, calls, pending, notices, fail
+local M, A, R, source, agents, calls, pending, notices, fail, sessions
 local serial = 0
 
 local function eq(actual, expected)
   assert(vim.deep_equal(actual, expected), vim.inspect(actual) .. ' ~= ' .. vim.inspect(expected))
+end
+-- What the last `rex do` (or the `index`th) sent: its args, decoded.
+local function sent(index)
+  return calls[index or #calls].args
 end
 local function contains(text, needle)
   assert(text and text:find(needle, 1, true), vim.inspect(text) .. ' missing ' .. needle)
@@ -28,31 +29,32 @@ local function reset()
   for _, win in ipairs(vim.api.nvim_list_wins()) do
     if vim.api.nvim_win_get_config(win).relative ~= '' then vim.api.nvim_win_close(win, true) end
   end
-  for _, module in ipairs({'herdr-sidekick', 'herdr-sidekick.annotate', 'herdr-sidekick.herdr', 'herdr-sidekick.rex', 'herdr-sidekick.mux', 'herdr-sidekick.show'}) do
+  for _, module in ipairs({'herdr-sidekick', 'herdr-sidekick.annotate', 'herdr-sidekick.rex', 'herdr-sidekick.show'}) do
     package.loaded[module] = nil
   end
-  calls, pending, notices, fail = {}, nil, {}, nil
-  agents = {{pane_id='agent1', tab_id='other', workspace_id='ws', agent='claude', name='reviewer', cwd='/tmp/other-project'}}
+  calls, pending, notices, fail, sessions = {}, nil, {}, nil, {}
+  agents = {{block_id='agent1', window_id='other', session_id='ws', kind='claude', name='reviewer', cwd='/tmp/other-project'}}
   vim.notify = function(message) table.insert(notices, message) end
   vim.ui.select = function(items, opts, callback)
     pending = {items=items, opts=opts, callback=callback}
   end
+  -- Only sends reach `rex do` here; `fail` ('text' or 'submit') fails one.
   vim.system = function(cmd)
-    table.insert(calls, cmd)
-    local failed = fail == cmd[2] .. ' ' .. cmd[3]
+    local args = vim.json.decode(cmd[5])
+    table.insert(calls, {cmd=cmd, args=args})
+    local failed = fail ~= nil and args[fail] ~= nil
     return {wait=function()
-      return {code=failed and 1 or 0, stdout='', stderr=failed and 'pane not found' or ''}
+      return {code=failed and 1 or 0, stdout='', stderr=failed and 'no pane block:x' or ''}
     end}
   end
-  H = require('herdr-sidekick.herdr')
-  H.list_agents = function() return agents end
-  H.list_tabs = function() return {} end
-  H.list_workspaces = function() return {} end
-  H.current_pane = function() return {pane_id='nvim', tab_id='own', workspace_id='ws'} end
-  H.focus_agent = function() return true end
+  R = require('herdr-sidekick.rex')
+  R.list_agents = function() return agents end
+  R.list_sessions = function() return sessions end
+  R.current_block = function() return {block_id='nvim', window_id='own', session_id='ws'} end
+  R.focus = function() return true end
   M = require('herdr-sidekick')
   A = require('herdr-sidekick.annotate')
-  M.setup({submit_delay_ms=0, start_retries=1, start_retry_ms=0})
+  M.setup({submit_delay_ms=0})
   source = vim.api.nvim_create_buf(true, false)
   vim.api.nvim_set_current_buf(source)
   serial = serial + 1
@@ -94,7 +96,7 @@ for _, single in ipairs({false, true}) do
 end
 
 for _, other in ipairs({false, true}) do
-  for _, command in ipairs({'pane send-text', 'pane send-keys'}) do
+  for _, command in ipairs({'text', 'submit'}) do
     test((other and 'other' or 'default') .. ' retains annotations on ' .. command .. ' failure', function()
       if not other then M.assign_default_agent() end
       add()
@@ -105,15 +107,15 @@ for _, other in ipairs({false, true}) do
       assert(not A.is_empty())
       eq(count, 0)
       eq(cancelled, 1)
-      eq(#calls, command == 'pane send-text' and 1 or 2)
-      contains(notices[#notices], 'pane not found')
+      eq(#calls, command == 'text' and 1 or 2)
+      contains(notices[#notices], 'no pane block:x')
       fail = nil
       calls = {}
       send({on_sent=function() count=count+1 end})
       assert(A.is_empty())
       eq(count, 1)
       eq(#calls, 2)
-      contains(calls[1][5], vim.api.nvim_buf_get_name(source) .. ':2-2')
+      contains(sent(1).text, vim.api.nvim_buf_get_name(source) .. ':2-2')
     end)
   end
 end
@@ -128,18 +130,18 @@ test('prompt survives cancellation and paste failure, closes on success', functi
   eq(vim.api.nvim_get_current_buf(), prompt_buf)
   eq(vim.api.nvim_buf_get_lines(prompt_buf, 0, -1, false), {'Keep this draft'})
   key('<CR>')
-  fail = 'pane send-text'
+  fail = 'text'
   choose(2)
   assert(vim.api.nvim_buf_is_valid(prompt_buf))
   fail = nil
   key('<CR>')
   assert(not vim.api.nvim_buf_is_valid(prompt_buf))
-  eq(calls[#calls][3], 'send-keys')
+  eq(sent().submit, true)
 end)
 
 test('failed new-agent start preserves prompt', function()
   agents = {}
-  H.split_pane = function() return nil, 'split failed' end
+  R.split = function() return nil, 'split failed' end
   M.prompt()
   local prompt_buf = vim.api.nvim_get_current_buf()
   vim.api.nvim_buf_set_lines(prompt_buf, 0, -1, false, {'Keep after start failure'})
@@ -155,14 +157,14 @@ test('references follow target cwd and respect explicit overrides', function()
   local full = vim.api.nvim_buf_get_name(source)
   local relative = vim.fn.fnamemodify(full, ':.')
   M.send({range={1,2}})
-  eq(calls[#calls][5], full .. ':1-2\n')
+  eq(sent().text, full .. ':1-2\n')
   M.send({full_path=false})
-  eq(calls[#calls][5], relative .. '\n')
+  eq(sent().text, relative .. '\n')
   agents[1].cwd = vim.fn.getcwd()
   M.send()
-  eq(calls[#calls][5], relative .. '\n')
+  eq(sent().text, relative .. '\n')
   M.send({full_path=true})
-  eq(calls[#calls][5], full .. '\n')
+  eq(sent().text, full .. '\n')
 end)
 
 test('explorer buffers reference the node under the cursor', function()
@@ -178,7 +180,7 @@ test('explorer buffers reference the node under the cursor', function()
   -- Range dropped: the visual lines are rows of the tree, not of the node.
   M.send({range={1,2}})
   package.loaded['neo-tree.sources.manager'] = nil
-  eq(calls[#calls][5], vim.fn.fnamemodify(dir, ':p') .. '\n')
+  eq(sent().text, vim.fn.fnamemodify(dir, ':p') .. '\n')
 end)
 
 test('file reference survives asynchronous window changes', function()
@@ -186,7 +188,7 @@ test('file reference survives asynchronous window changes', function()
   M.send({range={1,2}})
   vim.api.nvim_set_current_buf(vim.api.nvim_create_buf(false, true))
   choose(2)
-  eq(calls[1][5], full .. ':1-2\n')
+  eq(sent(1).text, full .. ':1-2\n')
 end)
 
 for _, full_path in ipairs({'auto', false}) do
@@ -200,27 +202,27 @@ for _, full_path in ipairs({'auto', false}) do
     M.prompt(opts)
     key('<CR>')
     local path = full_path == 'auto' and full or vim.fn.fnamemodify(full, ':.')
-    eq(calls[1][5], path .. ':1-2\n')
+    eq(sent(1).text, path .. ':1-2\n')
   end)
 end
 
 test('custom name still reveals agent by kind', function()
-  agents[1].tab_id = 'own'
+  agents[1].window_id = 'own'
   M.setup({tools={claude={name='custom'}}})
-  H.split_pane = function() error('must reveal the existing agent') end
+  R.split = function() error('must reveal the existing agent') end
   local ready = false
   M.start_sidekick_agent_pane({kind='claude', on_ready=function() ready=true end})
   assert(ready)
 end)
 
 test('every running-agent picker displays kind and name', function()
-  agents[2] = {pane_id='agent2', tab_id='other', workspace_id='ws', agent='codex', name='implementer', cwd='/tmp'}
+  agents[2] = {block_id='agent2', window_id='other', session_id='ws', kind='codex', name='implementer', cwd='/tmp'}
   local function check(skip)
     assert(pending)
     for index, agent in ipairs(pending.items) do
       if not skip or index > 1 then
         local label = pending.opts.format_item(agent)
-        contains(label, agent.agent)
+        contains(label, agent.kind)
         contains(label, agent.name)
       end
     end
@@ -229,7 +231,7 @@ test('every running-agent picker displays kind and name', function()
   M.assign_default_agent(); check()
   M.send(); check(true)
   M.send_to_agent(); check()
-  agents[1].tab_id, agents[2].tab_id = 'own', 'own'
+  agents[1].window_id, agents[2].window_id = 'own', 'own'
   M.start_sidekick_agent_pane(); check()
 end)
 
@@ -272,7 +274,7 @@ test('single annotation successful send uses target path and removes only itself
   choose(2)
   eq(A.render_one(1, false), nil)
   assert(A.render_one(2, false))
-  contains(calls[1][5], vim.api.nvim_buf_get_name(source) .. ':1-1')
+  contains(sent(1).text, vim.api.nvim_buf_get_name(source) .. ':1-1')
 end)
 
 test('copying annotations puts them on the clipboard and clears them', function()
@@ -295,10 +297,10 @@ end)
 test('process launch failure retains pending annotations', function()
   M.assign_default_agent()
   add()
-  vim.system = function() error('herdr executable missing') end
+  vim.system = function() error('rex executable missing') end
   M.send_annotations()
   assert(not A.is_empty())
-  contains(notices[#notices], 'herdr executable missing')
+  contains(notices[#notices], 'rex executable missing')
 end)
 
 test('missing text does not report a successful send', function()
@@ -316,7 +318,7 @@ test('selection references carry the exact selected columns', function()
     vim.api.nvim_set_current_buf(source)
     vim.cmd('normal! ' .. keys)
     M.send_selection()
-    return calls[#calls][5]
+    return sent().text
   end
   -- Columns are 1-indexed and inclusive at both ends, unlike the 0-indexed
   -- half-open pair they are stored as.
@@ -342,7 +344,7 @@ test('a single line covered end to end still reports its columns', function()
     vim.api.nvim_set_current_buf(source)
     vim.cmd('normal! ' .. keys)
     M.send_selection()
-    return calls[#calls][5]
+    return sent().text
   end
   -- A mouse press anywhere right of a short line's last character clamps to
   -- it, so a drag back to column 1 is indistinguishable from a deliberate
@@ -369,7 +371,7 @@ test('a multi-line selection keeps the end column it actually ended on', functio
   -- line 2 that were never selected.
   vim.cmd('normal! gg0' .. string.rep('l', 9) .. 'vj0l')
   M.send_selection()
-  eq(calls[#calls][5], full .. ':1:10-2:2\n')
+  eq(sent().text, full .. ':1:10-2:2\n')
 end)
 
 test('column references advance past a whole multibyte character', function()
@@ -381,7 +383,7 @@ test('column references advance past a whole multibyte character', function()
   vim.api.nvim_set_current_buf(source)
   vim.cmd('normal! gg0vl')
   M.send_selection()
-  eq(calls[#calls][5], full .. ':1:1-1:3\n')
+  eq(sent().text, full .. ':1:1-1:3\n')
 end)
 
 test('column annotations track edits within their line and stay distinct', function()
@@ -489,10 +491,10 @@ test('assigning a default registers this Neovim for the show script', function()
   M.assign_default_agent()  -- one candidate, so no picker
   eq(vim.fn.readfile(S.registry_file('agent1')), {vim.v.servername})
   M.send_show_instructions()
-  local sent = vim.tbl_filter(function(cmd) return cmd[3] == 'send-text' end, calls)
-  contains(sent[#sent][5], 'For the rest of this session: ')
-  contains(sent[#sent][5], 'bin/herdr-sidekick-show')
-  assert(not sent[#sent][5]:find(vim.v.servername, 1, true), 'socket leaked into the instructions')
+  local text = sent(1).text
+  contains(text, 'For the rest of this session: ')
+  contains(text, 'bin/herdr-sidekick-show')
+  assert(not text:find(vim.v.servername, 1, true), 'socket leaked into the instructions')
 end)
 
 test('registering prunes entries whose Neovim is gone', function()
@@ -526,7 +528,17 @@ test('install_skill links the skill, repoints its own links, spares the rest', f
   eq(vim.fn.filereadable(fresh .. '/herdr-sidekick-show/scripts/herdr-sidekick-show'), 1)
 end)
 
--- Rex: rex.lua answers in herdr's terms from what `rex do` returns.
+test('auto_assign_default takes the one agent in the next tab over', function()
+  local S = require('herdr-sidekick.show')
+  -- This pane's tab comes first in its session, so "first other" skips it.
+  sessions = {{session_id='ws', label='1', windows={{window_id='own', label='1'}, {window_id='other', label='2'}}}}
+  os.remove(S.registry_file('agent1'))  -- earlier tests registered it too
+  M.setup({auto_assign_default=true, submit_delay_ms=0})
+  vim.wait(0)
+  eq(vim.fn.readfile(S.registry_file('agent1')), {vim.v.servername})
+end)
+
+-- rex.lua, from what `rex do` returns.
 local function rex_mock(answer)
   local seen = {}
   vim.system = function(cmd, opts)
@@ -536,6 +548,8 @@ local function rex_mock(answer)
       return {code = 0, stdout = vim.json.encode(answer(args)), stderr = ''}
     end}
   end
+  -- Not the copy reset() mocked for the plugin's own tests.
+  package.loaded['herdr-sidekick.rex'] = nil
   return seen, require('herdr-sidekick.rex')
 end
 local claude_pane = {session_id = 'session:s1', window_id = 'window:w1', block_id = 'block:01a1-5861',
@@ -545,42 +559,41 @@ local claude_pane = {session_id = 'session:s1', window_id = 'window:w1', block_i
 
 test('Rex: a pane holds an agent while its program is one', function()
   local _, R = rex_mock(function() return {} end)
-  eq(R.agent_from(claude_pane), {pane_id = 'block:01a1-5861', tab_id = 'window:w1',
-    workspace_id = 'session:s1', agent = 'claude', cwd = '/src/tsk', agent_status = 'idle'})
+  eq(R.agent_from(claude_pane), {block_id = 'block:01a1-5861', window_id = 'window:w1',
+    session_id = 'session:s1', kind = 'claude', cwd = '/src/tsk', status = 'idle'})
   -- A shell with what the agent left behind is no agent.
   eq(R.agent_from({block_id = 'block:2', status = {records = {{state = 'done', app = 'claude'}}},
     process = {foreground = {argv0 = '-zsh', name = 'zsh'}}}), nil)
   -- Named, reporting nothing, and JSON's nulls where Rex has nothing to say.
   local codex = R.agent_from(vim.json.decode([[{"block_id":"block:3","label":"codex-t12",
     "status":{"records":{}},"process":{"foreground":{"argv0":"node","script":"/usr/lib/codex","cwd":null}}}]]))
-  eq({codex.agent, codex.name, codex.agent_status}, {'codex', 'codex-t12', nil})
+  eq({codex.kind, codex.name, codex.status}, {'codex', 'codex-t12', nil})
   eq({R.kind_of('gemini'), R.kind_of('gemini-tool'), R.kind_of(vim.NIL)}, {'gemini', nil, nil})
 end)
 
-test('Rex: sessions and windows are workspaces and tabs', function()
-  local _, R = rex_mock(function()
-    return {sessions = {
-      {session_id = 'session:a', label = 'busy', windows = {
-        {window_id = 'window:01a1-bb2c8996', label = 'Window bb2c8996'},
-        {window_id = 'window:01a1-08fb9193', label = 'review'}}},
-      {session_id = 'session:01a1-0b0b0b0b', label = 'Session 0b0b0b0b', windows = vim.empty_dict()}}}
-  end)
-  eq(R.list_workspaces(), {{workspace_id = 'session:a', label = 'busy', number = 1},
-    {workspace_id = 'session:01a1-0b0b0b0b', number = 2}})
-  eq(R.list_tabs(), {
-    {tab_id = 'window:01a1-bb2c8996', workspace_id = 'session:a', label = '1', number = 1},
-    {tab_id = 'window:01a1-08fb9193', workspace_id = 'session:a', label = 'review', number = 2}})
+local listing = {sessions = {
+  {session_id = 'session:a', label = 'busy', windows = {
+    {window_id = 'window:01a1-bb2c8996', label = 'Window bb2c8996'},
+    {window_id = 'window:01a1-08fb9193', label = 'review'}}},
+  {session_id = 'session:01a1-0b0b0b0b', label = 'Session 0b0b0b0b', windows = vim.empty_dict()}}}
+
+test('Rex: sessions keep their order, and made-up labels become numbers', function()
+  local _, R = rex_mock(function() return listing end)
+  eq(R.list_sessions(), {
+    {session_id = 'session:a', label = 'busy', windows = {
+      {window_id = 'window:01a1-bb2c8996', label = '1'},
+      {window_id = 'window:01a1-08fb9193', label = 'review'}}},
+    {session_id = 'session:01a1-0b0b0b0b', label = '2', windows = {}}})
 end)
 
-test('Rex: chosen in a Rex terminal, and herdr inside it is innermost', function()
-  local saved = {vim.env.SIDEKICK_MUX, vim.env.HERDR_ENV, vim.env.REX_SESSION}
-  vim.env.SIDEKICK_MUX, vim.env.HERDR_ENV, vim.env.REX_SESSION = nil, nil, 'session:s1'
-  package.loaded['herdr-sidekick.mux'] = nil
-  eq(require('herdr-sidekick.mux').name, 'Rex')
-  vim.env.HERDR_ENV = '1'
-  package.loaded['herdr-sidekick.mux'] = nil
-  eq(require('herdr-sidekick.mux'), require('herdr-sidekick.herdr'))
-  vim.env.SIDEKICK_MUX, vim.env.HERDR_ENV, vim.env.REX_SESSION = saved[1], saved[2], saved[3]
+test('Rex: agents carry the labels of their session and tab', function()
+  local _, R = rex_mock(function()
+    local pane = vim.deepcopy(claude_pane)
+    pane.session_id, pane.window_id = 'session:a', 'window:01a1-08fb9193'
+    return vim.tbl_extend('force', listing, {panes = {pane}})
+  end)
+  local agent = R.list_agents()[1]
+  eq({agent.kind, agent.session_label, agent.window_label}, {'claude', 'busy', 'review'})
 end)
 
 test('Rex: starting types the command into the shell and waits for the agent', function()
@@ -588,10 +601,10 @@ test('Rex: starting types the command into the shell and waits for the agent', f
     if args.line then return {ok = true} end
     return {sessions = {}, panes = {claude_pane}}
   end)
-  local ok = R.agent_start('claude-5861', 'claude', 'block:01a1-5861',
-    {'--append-system-prompt-file', "/tmp/it's here"})
+  local ok = R.start_agent('block:01a1-5861', 'claude',
+    {'--append-system-prompt-file', "/tmp/it's here"}, 'reviewer')
   eq(ok, true)
-  eq(seen[1].args, {block_id = 'block:01a1-5861', name = 'claude-5861',
+  eq(seen[1].args, {block_id = 'block:01a1-5861', label = 'reviewer',
     line = [[claude --append-system-prompt-file '/tmp/it'\''s here']]})
   contains(seen[1].script, 'set_block_label')
   eq(seen[2].args, {panes = true, block_id = 'block:01a1-5861'})

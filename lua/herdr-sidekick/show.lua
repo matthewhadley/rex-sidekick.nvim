@@ -11,12 +11,12 @@
 -- escaping.
 --
 -- The socket changes every time Neovim starts, so the agent is never told
--- it. Instead register() files this Neovim's socket under the agent's herdr
--- pane id, and the script looks itself up by `herdr pane current --current`.
+-- it. Instead register() files this Neovim's socket under the agent's Rex
+-- block id, and the script looks itself up by $REX_BLOCK.
 -- One set of instructions then outlives any number of Neovim restarts, as
 -- long as the restarted Neovim assigns the agent as its default again.
 --
--- Pure UI + state, like annotate.lua: this module knows nothing about herdr
+-- Pure UI + state, like annotate.lua: this module knows nothing about Rex
 -- or agents.
 local M = {}
 
@@ -414,10 +414,10 @@ end
 -- bin/herdr-sidekick-show builds the same path and the same file name.
 local registry = (vim.env.XDG_STATE_HOME or (vim.env.HOME .. "/.local/state")) .. "/herdr-sidekick/servers"
 
----@param pane_id string
+---@param block_id string
 ---@return string
-function M.registry_file(pane_id)
-  return registry .. "/" .. pane_id:gsub("[^%w_.-]", "_")
+function M.registry_file(block_id)
+  return registry .. "/" .. block_id:gsub("[^%w_.-]", "_")
 end
 
 -- Panes this Neovim has registered, for VimLeavePre to remove.
@@ -449,12 +449,12 @@ local function prune()
   end
 end
 
----Record this Neovim's socket as the one the agent in `pane_id` shows code
+---Record this Neovim's socket as the one the agent in `block_id` shows code
 ---in. Last writer wins: with two Neovims sharing one agent, it's whichever
 ---assigned it most recently. The first call also prunes orphans.
----@param pane_id? string
-function M.register(pane_id)
-  if not pane_id or vim.v.servername == "" then
+---@param block_id? string
+function M.register(block_id)
+  if not block_id or vim.v.servername == "" then
     return
   end
   vim.fn.mkdir(registry, "p")
@@ -462,15 +462,15 @@ function M.register(pane_id)
     pruned = true
     pcall(prune)
   end
-  vim.fn.writefile({ vim.v.servername }, M.registry_file(pane_id))
-  registered[pane_id] = true
+  vim.fn.writefile({ vim.v.servername }, M.registry_file(block_id))
+  registered[block_id] = true
 end
 
 vim.api.nvim_create_autocmd("VimLeavePre", {
   group = augroup,
   callback = function()
-    for pane_id in pairs(registered) do
-      local path = M.registry_file(pane_id)
+    for block_id in pairs(registered) do
+      local path = M.registry_file(block_id)
       -- Only our own entry: another Neovim may have taken this agent since.
       local ok, lines = pcall(vim.fn.readfile, path)
       if ok and lines[1] == vim.v.servername then
