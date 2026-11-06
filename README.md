@@ -149,9 +149,10 @@ stops -- file, line range, a short note -- and Neovim jumps to the first,
 highlights its lines and draws the note inline beside them. Step through the
 rest yourself; each jump goes into the jumplist, so `<C-o>` takes you back.
 
-While a tour is up, a one-line bar floats a line above the bottom of the
-window showing the stop -- `◀ prev  2/4  next ▶  ✕` -- and with `mouse` enabled
-clicking it steps through the stops or, on `✕`, ends the tour.
+While a tour is up, a bar floats a line above the bottom of the window
+showing the stop -- `◀ prev  2/4  next ▶  ✕` -- and with `mouse` enabled
+clicking it steps through the stops or, on `✕`, ends the tour. Under each
+button is its key from `show_keys` (below), as `ctrl+p` or `\ah`.
 
 The agent talks to Neovim's own RPC socket through `bin/rex-sidekick-show`,
 a POSIX shell script around `nvim --server` -- no MCP server or other
@@ -206,18 +207,13 @@ your default in Neovim for the call to reach it.
 - `show_instructions()` -- the instructions described above, as text.
 - `send_show_instructions()` -- paste them into your default agent and submit.
 
+Map the first three through `show_keys` in `setup()` rather than by hand,
+so the navigation bar can list them:
+
 ```lua
-vim.keymap.set("n", "]r", function()
-  require("rex-sidekick").show_next()
-end, { desc = "rex-sidekick: next shown location" })
-
-vim.keymap.set("n", "[r", function()
-  require("rex-sidekick").show_prev()
-end, { desc = "rex-sidekick: previous shown location" })
-
-vim.keymap.set("n", "<leader>ah", function()
-  require("rex-sidekick").show_clear()
-end, { desc = "rex-sidekick: clear shown locations" })
+require("rex-sidekick").setup({
+  show_keys = { next = "]r", prev = "[r", clear = "<leader>ah" },
+})
 
 vim.keymap.set("n", "<leader>ai", function()
   require("rex-sidekick").send_show_instructions()
@@ -233,6 +229,7 @@ tinted with `CursorLine`. Override any of them:
 | `RexSidekickShowNote` | the note text | `#FF8FC7` |
 | `RexSidekickShowBar` | the `▌` beside the note | `#FF8FC7` |
 | `RexSidekickShowNav` | the navigation bar | `#FF8FC7`, bold, on `StatusLine`'s background |
+| `RexSidekickShowNavHint` | the keys under its buttons | `Comment`'s colour, on `StatusLine`'s background |
 | `RexSidekickShowRange` | the stop's lines | linked to `CursorLine` |
 
 ### Giving new agents the instructions

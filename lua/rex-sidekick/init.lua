@@ -112,6 +112,12 @@ local defaults = {
   -- reason: it writes outside Neovim's own directories.
   ---@type string|string[]|false
   install_skill = false,
+  -- Normal-mode keys for stepping through a show-me tour, e.g.
+  -- { next = "<C-n>", prev = "<C-p>", clear = "<leader>ah" }. setup() maps
+  -- each one given, and the tour's navigation bar lists them under itself.
+  -- Mapped here rather than by the user so the bar knows which keys they are.
+  ---@type { next?: string, prev?: string, clear?: string }
+  show_keys = {},
 }
 
 M.opts = vim.deepcopy(defaults)
@@ -147,6 +153,20 @@ end
 ---@param opts? rex-sidekick.Opts
 function M.setup(opts)
   M.opts = vim.tbl_deep_extend("force", defaults, opts or {})
+  local descriptions = {
+    next = 'Next agent "show me" location',
+    prev = 'Previous agent "show me" location',
+    clear = 'Clear agent "show me" locations',
+  }
+  Show.keys = {}
+  for action, lhs in pairs(M.opts.show_keys) do
+    if not descriptions[action] then
+      vim.notify("rex-sidekick: unknown show_keys action: " .. tostring(action), vim.log.levels.WARN)
+    else
+      vim.keymap.set("n", lhs, M["show_" .. action], { desc = descriptions[action] })
+      Show.keys[action] = lhs
+    end
+  end
   if M.opts.install_skill then
     M.install_skill(M.opts.install_skill)
   end

@@ -471,7 +471,7 @@ test('show floats a clickable bar near the bottom of the window', function()
   local function click(needle)
     local col = vim.fn.strdisplaywidth(text:sub(1, text:find(needle, 1, true) - 1)) + 1
     local real = vim.fn.getmousepos
-    vim.fn.getmousepos = function() return {winid=win, wincol=col} end
+    vim.fn.getmousepos = function() return {winid=win, line=1, wincol=col} end
     vim.api.nvim_set_current_win(win)
     for _, map in ipairs(vim.api.nvim_buf_get_keymap(0, 'n')) do
       if map.lhs == '<LeftRelease>' then map.callback() end
@@ -484,6 +484,48 @@ test('show floats a clickable bar near the bottom of the window', function()
   click('✕')
   eq({S.status().total, bar()}, {0, nil})
   eq(vim.api.nvim_get_current_win(), host)
+end)
+
+test('show_keys maps the tour keys and lists them under the bar', function()
+  M.setup({submit_delay_ms=0, show_keys={next='<C-n>', prev='<C-p>', clear='<leader>ah', bogus='x'}})
+  contains(notices[#notices], 'bogus')
+  local S = require('rex-sidekick.show')
+  local file = vim.api.nvim_buf_get_name(source)
+  S.show({{file=file, line=1}, {file=file, line=2}})
+  local host = vim.api.nvim_get_current_win()
+  local win
+  for _, w in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_config(w).relative == 'win' then win = w end
+  end
+  local lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
+  eq(lines, {' ◀ prev  1/2  next ▶  ✕ ', ' ctrl+p       ctrl+n \\ah'})
+  -- A key wider than its button widens it, and the click targets move too.
+  vim.g.mapleader = ' '
+  S.focus(1)
+  lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
+  eq(lines, {' ◀ prev  1/2  next ▶    ✕    ', ' ctrl+p       ctrl+n space+ah'})
+  vim.g.mapleader = nil
+  local col = vim.fn.strdisplaywidth(lines[1]:sub(1, lines[1]:find('✕', 1, true) - 1)) + 1
+  local real = vim.fn.getmousepos
+  vim.fn.getmousepos = function() return {winid=win, line=2, wincol=col} end
+  vim.api.nvim_set_current_win(win)
+  for _, map in ipairs(vim.api.nvim_buf_get_keymap(0, 'n')) do
+    if map.lhs == '<LeftRelease>' then map.callback() end
+  end
+  eq(S.status().index, 1)  -- the hint line isn't a button
+  vim.fn.getmousepos = function() return {winid=win, line=1, wincol=col} end
+  vim.api.nvim_set_current_win(win)
+  for _, map in ipairs(vim.api.nvim_buf_get_keymap(0, 'n')) do
+    if map.lhs == '<LeftRelease>' then map.callback() end
+  end
+  vim.fn.getmousepos = real
+  eq({S.status().total, vim.api.nvim_get_current_win()}, {0, host})
+  S.show({{file=file, line=1}, {file=file, line=2}})
+  vim.fn.maparg('<C-p>', 'n', false, true).callback()
+  eq(S.status().index, 2)
+  vim.fn.maparg('<leader>ah', 'n', false, true).callback()
+  eq(S.status().total, 0)
+  for _, lhs in ipairs({'<C-n>', '<C-p>', '<leader>ah'}) do vim.keymap.del('n', lhs) end
 end)
 
 test('assigning a default registers this Neovim for the show script', function()

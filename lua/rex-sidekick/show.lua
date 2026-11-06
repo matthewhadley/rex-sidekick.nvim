@@ -1,8 +1,9 @@
 -- rex-sidekick.show: the reverse of send() -- the agent points Neovim at
 -- code. It publishes a list of stops (file, line range, optional note);
 -- Neovim jumps to the first, tints its lines and draws the note as virtual
--- lines beside them, and ]r/[r-style keymaps -- or the clickable bar floated
--- near the bottom of the window -- step through the rest.
+-- lines beside them, and keymaps -- or the clickable bar floated near the
+-- bottom of the window, which shows each keymap under its button -- step
+-- through the rest.
 --
 -- The agent reaches this over Neovim's own RPC socket, through
 -- bin/rex-sidekick-show, which writes the request to a temp file and calls
@@ -37,6 +38,8 @@ local function define_highlights()
   vim.api.nvim_set_hl(0, "RexSidekickShowBar", { fg = PINK, default = true })
   local statusline = vim.api.nvim_get_hl(0, { name = "StatusLine", link = false })
   vim.api.nvim_set_hl(0, "RexSidekickShowNav", { fg = PINK, bg = statusline.bg, bold = true, default = true })
+  local comment = vim.api.nvim_get_hl(0, { name = "Comment", link = false })
+  vim.api.nvim_set_hl(0, "RexSidekickShowNavHint", { fg = comment.fg, bg = statusline.bg, default = true })
 end
 define_highlights()
 vim.api.nvim_create_autocmd("ColorScheme", { group = augroup, callback = define_highlights })
@@ -62,6 +65,12 @@ local note
 -- The navigation bar: a one-line float over `host`, the window showing the
 -- current stop. `hits` maps its columns to actions for click().
 local nav = { buf = nil, win = nil, host = nil, hits = {} }
+
+-- The keys that step through the tour, by action, listed under the bar.
+-- init.lua's setup() fills this from `show_keys` as it maps them; this
+-- module only displays them.
+---@type { prev?: string, next?: string, clear?: string }
+M.keys = {}
 
 local function wrap(text, width)
   local lines = {}
@@ -124,7 +133,7 @@ end
 local function click()
   local pos = vim.fn.getmousepos()
   local action
-  if pos.winid == nav.win then
+  if pos.winid == nav.win and pos.line == 1 then
     for _, hit in ipairs(nav.hits) do
       if pos.wincol > hit.from and pos.wincol <= hit.to then
         action = hit.action
@@ -139,8 +148,43 @@ local function click()
   end
 end
 
+---A key as written in a mapping, the way it reads on a keyboard: "<C-p>"
+---becomes ctrl+p, and <leader>ah becomes \ah with the default mapleader or
+---space+ah with a space one.
+---@param lhs string
+---@return string
+local function key_label(lhs)
+  local modifiers = { C = "ctrl", M = "alt", A = "alt", S = "shift", D = "cmd" }
+  local names = { cr = "enter", esc = "esc", tab = "tab", bs = "bs", space = "space" }
+  return (lhs:gsub("<([^>]+)>", function(token)
+    local lower = token:lower()
+    if lower == "leader" or lower == "localleader" then
+      local leader = vim.g["map" .. lower] or "\\"
+      return leader == " " and "space+" or leader
+    end
+    local parts = vim.split(token, "-", { plain = true })
+    if #parts > 1 and parts[#parts] == "" then
+      parts[#parts - 1], parts[#parts] = "-", nil -- "<C-->"
+    end
+    local out = {}
+    for i, part in ipairs(parts) do
+      out[i] = i < #parts and (modifiers[part:upper()] or part) or (names[part:lower()] or part:lower())
+    end
+    return table.concat(out, "+")
+  end))
+end
+
+---Centre `text` in `width` columns.
+local function centre(text, width)
+  local gap = width - vim.fn.strdisplaywidth(text)
+  local left = math.floor(gap / 2)
+  return string.rep(" ", left) .. text .. string.rep(" ", gap - left)
+end
+
 ---Draw the bar a line up from the bottom of `nav.host`, right-aligned, so it
----sits clear of the stop that focus() centred. Too small a window gets none.
+---sits clear of the stop that focus() centred. The keys in M.keys go on the
+---line under it, each under its own button, which widens to fit a longer
+---key. Too small a window gets none.
 local function render_nav()
   if #stops == 0 or index == 0 or not (nav.host and vim.api.nvim_win_is_valid(nav.host)) then
     close_nav()
@@ -152,17 +196,24 @@ local function render_nav()
     { " next ▶ ", "next" },
     { " ✕ ", "clear" },
   }
-  local text, hits = "", {}
+  local text, hint, hits = "", "", {}
   for _, part in ipairs(parts) do
+    local key = part[2] and M.keys[part[2]] and key_label(M.keys[part[2]]) or ""
+    local width = math.max(vim.fn.strdisplaywidth(part[1]), vim.fn.strdisplaywidth(key))
     local from = vim.fn.strdisplaywidth(text)
-    text = text .. part[1]
+    text = text .. centre(part[1], width)
+    hint = hint .. centre(key, width)
     if part[2] then
-      table.insert(hits, { from = from, to = vim.fn.strdisplaywidth(text), action = part[2] })
+      table.insert(hits, { from = from, to = from + width, action = part[2] })
     end
   end
   nav.hits = hits
-
+  local lines = { text }
+  if hint:find("%S") then
+    lines[2] = hint
+  end
   local width = vim.fn.strdisplaywidth(text)
+
   local host_width = vim.api.nvim_win_get_width(nav.host)
   local host_height = vim.api.nvim_win_get_height(nav.host)
   if host_height < 4 or host_width < width + 2 then
@@ -180,7 +231,11 @@ local function render_nav()
     vim.keymap.set("n", "q", click, map_opts)
     vim.keymap.set("n", "<Esc>", click, map_opts)
   end
-  vim.api.nvim_buf_set_lines(nav.buf, 0, -1, false, { text })
+  vim.api.nvim_buf_set_lines(nav.buf, 0, -1, false, lines)
+  vim.api.nvim_buf_clear_namespace(nav.buf, ns, 0, -1)
+  if lines[2] then
+    vim.api.nvim_buf_set_extmark(nav.buf, ns, 1, 0, { end_col = #lines[2], hl_group = "RexSidekickShowNavHint" })
+  end
 
   local config = {
     relative = "win",
@@ -188,7 +243,7 @@ local function render_nav()
     row = host_height - 2,
     col = host_width - width - 1,
     width = width,
-    height = 1,
+    height = #lines,
     focusable = true,
     zindex = 60,
   }
